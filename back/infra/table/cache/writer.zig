@@ -287,7 +287,13 @@ pub const CacheWriter = struct {
 
         const arena = self.arena.allocator();
         const block_columns = try arena.alloc(meta.BlockColumn, self.columns.len);
-        for (self.columns, draft.columns, block_columns, offsets, 0..) |*files, column_draft, *block_column, *column_offsets, index| {
+        for (
+            self.columns,
+            draft.columns,
+            block_columns,
+            offsets,
+            0..,
+        ) |*files, column_draft, *block_column, *column_offsets, index| {
             column_offsets.* = files.reserve(column_draft);
             block_column.* = draft.blockColumn(index);
         }

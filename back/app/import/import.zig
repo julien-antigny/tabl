@@ -48,7 +48,11 @@ pub const Import = struct {
     /// Reads the source twice: once to infer the type of each column,
     /// then again to write every row with its values converted,
     /// one block for each part of about `block_size` bytes.
+<<<<<<< HEAD
     /// `io` runs the threads of both reads: `allocator` must be thread-safe.
+=======
+    /// `io` runs the threads of the inference: `allocator` must be thread-safe.
+>>>>>>> ba935b9e289bf707a12794d48f3d74eb938b73db
     pub fn run(
         self: Import,
         io: std.Io,
@@ -166,6 +170,7 @@ pub const Import = struct {
         );
         defer allocator.free(values);
 
+<<<<<<< HEAD
         const tasks = try allocator.alloc(CopyTask, threads);
         defer allocator.free(tasks);
         for (tasks, row_writers, 0..) |*task, row_writer, index| {
@@ -275,6 +280,24 @@ const CopyTask = struct {
             }
             try self.row_writer.row(.{ .values = self.values }, &self.diagnostics);
             rows += 1;
+=======
+        const size = try self.reader.size(diagnostics);
+        const count = @max(1, std.math.divCeil(u64, size, self.options.block_size) catch unreachable);
+        const row_readers = try self.reader.rowReaders(@intCast(count), diagnostics);
+        const row_writer = (try self.writer.rowWriters(1, diagnostics))[0];
+
+        var rows: u64 = 0;
+        for (row_readers, 0..) |row_reader, part| {
+            while (try row_reader.next(diagnostics)) |row| {
+                for (row.values, types, values, header.names) |value, column_type, *converted, name| {
+                    converted.* = convert(value, column_type, self.options.decimal_mark) orelse
+                        return mismatch(rows + 1, name, value.text, column_type, diagnostics);
+                }
+                try row_writer.row(.{ .values = values }, diagnostics);
+                rows += 1;
+            }
+            try row_writer.endBlock(part, diagnostics);
+>>>>>>> ba935b9e289bf707a12794d48f3d74eb938b73db
         }
         try self.row_writer.endBlock(part, &self.diagnostics);
         parts.part_rows[part] = rows;

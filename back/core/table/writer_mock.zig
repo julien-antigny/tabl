@@ -15,8 +15,11 @@ pub const MockWriter = struct {
     types: []const ColumnType = &.{},
     /// The ended blocks, in the order they ended.
     blocks: std.ArrayList(Block) = .empty,
+<<<<<<< HEAD
     /// Guards `arena` and `blocks`: the row writers run on several threads.
     mutex: std.Io.Mutex = .init,
+=======
+>>>>>>> ba935b9e289bf707a12794d48f3d74eb938b73db
     mock_row_writers: []MockRowWriter = &.{},
     row_writers: []RowWriter = &.{},
     started: bool = false,

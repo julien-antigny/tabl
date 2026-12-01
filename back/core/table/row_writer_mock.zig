@@ -37,6 +37,9 @@ pub const MockRowWriter = struct {
         self.writer.mutex.lockUncancelable(std.testing.io);
         defer self.writer.mutex.unlock(std.testing.io);
         const rows = try self.rows.toOwnedSlice(self.writer.arena.allocator());
-        try self.writer.blocks.append(self.writer.arena.allocator(), .{ .part = part, .rows = rows });
+        try self.writer.blocks.append(self.writer.arena.allocator(), .{
+            .part = part,
+            .rows = rows,
+        });
     }
 };
