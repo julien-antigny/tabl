@@ -11,6 +11,8 @@ const meta = @import("meta.zig");
 const EmptyMask = @import("empty_mask.zig").EmptyMask;
 const TextColumn = @import("text_column.zig").TextColumn;
 const ValuesColumn = @import("values_column.zig").ValuesColumn;
+const Type = @import("../../../core/table/type/type.zig").Type;
+const widthOf = @import("block_draft.zig").widthOf;
 
 const page_align = std.heap.page_size_min;
 const Bytes = []align(page_align) const u8;
@@ -27,6 +29,28 @@ const MappedFile = struct {
 };
 
 const FileName = [32]u8;
+
+/// The files of one column, mapped whole: each block is a slice of them.
+const ColumnFiles = struct {
+    empty: Bytes,
+    values: Bytes = &no_bytes,
+    ends: Bytes = &no_bytes,
+    bytes: Bytes = &no_bytes,
+};
+
+/// Where the next block starts in each file of a column.
+const Positions = struct {
+    empty: usize = 0,
+    values: usize = 0,
+    ends: usize = 0,
+    bytes: usize = 0,
+};
+
+const Block = struct {
+    first_row: u32,
+    rows: u32,
+    columns: []Column,
+};
 
 const Column = struct {
     empty: EmptyMask,
@@ -57,7 +81,8 @@ pub const CacheTable = struct {
     names: []const []const u8 = &.{},
     files: []MappedFile = &.{},
     mapped_files: usize = 0,
-    columns: []Column = &.{},
+    /// Sorted by first row.
+    blocks: []Block = &.{},
     current_file: []const u8 = "",
     current_file_buffer: FileName = undefined,
     location_buffer: [512]u8 = undefined,
@@ -116,8 +141,15 @@ pub const CacheTable = struct {
     fn value(ptr: *anyopaque, row: u32, column: usize) Value {
         const self: *CacheTable = @ptrCast(@alignCast(ptr));
         std.debug.assert(self.opened);
-        std.debug.assert(column < self.columns.len);
-        return self.columns[column].value(row);
+        std.debug.assert(column < self.names.len);
+        std.debug.assert(row < self.parsed.?.value.rows);
+
+        const block = self.blocks[std.sort.partitionPoint(Block, self.blocks, row, startsAtOrBefore) - 1];
+        return block.columns[column].value(row - block.first_row);
+    }
+
+    fn startsAtOrBefore(row: u32, block: Block) bool {
+        return block.first_row <= row;
     }
 
     fn freshness(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Freshness {
@@ -165,31 +197,104 @@ pub const CacheTable = struct {
         self.names = names;
 
         self.files = try arena.alloc(MappedFile, description.columns.len * 3);
-        self.columns = try arena.alloc(Column, description.columns.len);
-        for (description.columns, self.columns, 0..) |column, *loaded, index| {
-            loaded.* = try self.loadColumn(cache_dir, index, column, description.rows);
+        const files = try arena.alloc(ColumnFiles, description.columns.len);
+        for (description.columns, files, 0..) |column, *column_files, index| {
+            column_files.* = try self.mapColumnFiles(cache_dir, index, column.type);
+            try self.checkSizes(index, column.type, description.blocks, column_files.*);
         }
+
+        const positions = try arena.alloc(Positions, description.columns.len);
+        @memset(positions, .{});
+        self.blocks = try arena.alloc(Block, description.blocks.len);
+        for (description.blocks, self.blocks) |block, *loaded| {
+            loaded.* = .{
+                .first_row = block.first_row,
+                .rows = block.rows,
+                .columns = try arena.alloc(Column, description.columns.len),
+            };
+            for (description.columns, block.columns, files, positions, loaded.columns, 0..) |
+                column,
+                block_column,
+                column_files,
+                *position,
+                *loaded_column,
+                index,
+            | {
+                loaded_column.* = try self.loadColumn(index, column.type, block_column, block.rows, column_files, position);
+            }
+        }
+        std.mem.sort(Block, self.blocks, {}, startsBefore);
     }
 
-    /// Maps the files of one column and checks their sizes. On error,
-    /// `current_file` names the file at fault.
-    fn loadColumn(
-        self: *CacheTable,
-        cache_dir: std.Io.Dir,
-        index: usize,
-        column: meta.Column,
-        rows: u32,
-    ) !Column {
-        const empty: EmptyMask = try .new(try self.mapColumnFile(cache_dir, index, "empty"), rows);
+    fn mapColumnFiles(self: *CacheTable, cache_dir: std.Io.Dir, index: usize, column_type: Type) !ColumnFiles {
+        const empty = try self.mapColumnFile(cache_dir, index, "empty");
+        if (column_type != .text) {
+            return .{ .empty = empty, .values = try self.mapColumnFile(cache_dir, index, "values") };
+        }
+        return .{
+            .empty = empty,
+            .ends = try self.mapColumnFile(cache_dir, index, "ends"),
+            .bytes = try self.mapColumnFile(cache_dir, index, "bytes"),
+        };
+    }
 
-        if (column.type != .text) {
-            const values = try self.mapColumnFile(cache_dir, index, "values");
-            return .{ .empty = empty, .data = .{ .values = try .new(values, column.type, rows) } };
+    /// Each file must hold exactly its blocks: they are cut from it next.
+    /// On error, `current_file` names the file at fault.
+    fn checkSizes(
+        self: *CacheTable,
+        index: usize,
+        column_type: Type,
+        blocks: []const meta.Block,
+        files: ColumnFiles,
+    ) !void {
+        var expected: Positions = .{};
+        for (blocks) |block| {
+            const size = blockSize(column_type, block.rows, block.columns[index]);
+            expected.empty += size.empty;
+            expected.values += size.values;
+            expected.ends += size.ends;
+            expected.bytes += size.bytes;
         }
 
-        const ends = try self.mapColumnFile(cache_dir, index, "ends");
-        const bytes = try self.mapColumnFile(cache_dir, index, "bytes");
-        const text = TextColumn.new(ends, bytes, column.offset_width.?, rows) catch |err| {
+        self.setCurrentFile(index, "empty");
+        if (files.empty.len != expected.empty) return CacheError.MaskSizeMismatch;
+        if (column_type != .text) {
+            self.setCurrentFile(index, "values");
+            if (files.values.len != expected.values) return CacheError.SizeMismatch;
+            return;
+        }
+        self.setCurrentFile(index, "ends");
+        if (files.ends.len != expected.ends) return CacheError.SizeMismatch;
+        self.setCurrentFile(index, "bytes");
+        if (files.bytes.len != expected.bytes) return CacheError.SizeMismatch;
+    }
+
+    /// Cuts one column of a block from its files, then moves `position`
+    /// past it. On error, `current_file` names the file at fault.
+    fn loadColumn(
+        self: *CacheTable,
+        index: usize,
+        column_type: Type,
+        block_column: meta.BlockColumn,
+        rows: u32,
+        files: ColumnFiles,
+        position: *Positions,
+    ) !Column {
+        const size = blockSize(column_type, rows, block_column);
+        const empty: EmptyMask = try .new(files.empty[position.empty..][0..size.empty], rows);
+        position.empty += size.empty;
+
+        if (column_type != .text) {
+            const values = files.values[position.values..][0..size.values];
+            position.values += size.values;
+            return .{ .empty = empty, .data = .{ .values = try .new(values, column_type, rows) } };
+        }
+
+        const ends = files.ends[position.ends..][0..size.ends];
+        const bytes = files.bytes[position.bytes..][0..size.bytes];
+        position.ends += size.ends;
+        position.bytes += size.bytes;
+        const text = TextColumn.new(ends, bytes, block_column.offset_width.?, rows) catch |err| {
             self.setCurrentFile(index, "ends");
             return err;
         };
@@ -204,10 +309,19 @@ pub const CacheTable = struct {
         ) catch unreachable;
     }
 
-    fn mapColumnFile(self: *CacheTable, cache_dir: std.Io.Dir, index: usize, extension: []const u8) !Bytes {
+    fn mapColumnFile(
+        self: *CacheTable,
+        cache_dir: std.Io.Dir,
+        index: usize,
+        extension: []const u8,
+    ) !Bytes {
         self.setCurrentFile(index, extension);
 
-        const file = cache_dir.openFile(self.io, self.current_file, .{}) catch |err| switch (err) {
+        const file = cache_dir.openFile(
+            self.io,
+            self.current_file,
+            .{},
+        ) catch |err| switch (err) {
             error.FileNotFound => return CacheError.MissingColumnFile,
             else => return err,
         };
@@ -227,18 +341,29 @@ pub const CacheTable = struct {
 
     fn compareWithSource(self: *CacheTable) !Freshness {
         const source = self.parsed.?.value.source;
-        const stat = self.dir.statFile(self.io, source.path, .{}) catch |err| switch (err) {
+        const stat = self.dir.statFile(
+            self.io,
+            source.path,
+            .{},
+        ) catch |err| switch (err) {
             error.FileNotFound => return .source_missing,
             else => return err,
         };
 
-        if (stat.size != source.size or stat.mtime.nanoseconds != source.modified_ns) {
+        if (stat.size != source.size or
+            stat.mtime.nanoseconds != source.modified_ns)
+        {
             return .stale;
         }
+
         return .fresh;
     }
 
-    fn fail(self: *CacheTable, err: anyerror, diagnostics: *Diagnostics) TableError {
+    fn fail(
+        self: *CacheTable,
+        err: anyerror,
+        diagnostics: *Diagnostics,
+    ) TableError {
         diagnostics.push(.{
             .layer = .infra,
             .kind = err,
@@ -270,10 +395,11 @@ pub const CacheTable = struct {
             ) catch "unsupported cache version",
             error.InvalidMeta => "invalid meta.json",
             error.InvalidOffsetWidth => "invalid offset width",
+            error.InvalidBlocks => "invalid blocks",
             error.PathIsNotAbsolute => "source path is not absolute",
             error.MissingColumnFile => "missing column file",
-            error.SizeMismatch => "file size does not match the row count",
-            error.MaskSizeMismatch => "empty mask size does not match the row count",
+            error.SizeMismatch => "file size does not match meta.json",
+            error.MaskSizeMismatch => "empty mask size does not match meta.json",
             error.LastEndMismatch => "value positions do not match the text size",
             else => std.fmt.bufPrint(
                 &self.message_buffer,
@@ -284,6 +410,24 @@ pub const CacheTable = struct {
     }
 };
 
+/// The size of one column of a block in each of its files.
+fn blockSize(column_type: Type, rows: u32, block_column: meta.BlockColumn) Positions {
+    const empty = (@as(usize, rows) + 7) / 8;
+    if (column_type != .text) {
+        return .{ .empty = empty, .values = @as(usize, rows) * widthOf(column_type).? };
+    }
+    return .{
+        .empty = empty,
+        .ends = @as(usize, rows) * block_column.offset_width.? / 8,
+        .bytes = @intCast(block_column.bytes.?),
+    };
+}
+
+fn startsBefore(_: void, a: Block, b: Block) bool {
+    if (a.first_row != b.first_row) return a.first_row < b.first_row;
+    return a.rows < b.rows;
+}
+
 fn translate(err: anyerror) TableError {
     return switch (err) {
         error.FileNotFound => TableError.NotFound,
@@ -292,6 +436,7 @@ fn translate(err: anyerror) TableError {
         error.Incomplete,
         error.InvalidMeta,
         error.InvalidOffsetWidth,
+        error.InvalidBlocks,
         error.PathIsNotAbsolute,
         error.MissingColumnFile,
         error.SizeMismatch,
@@ -329,9 +474,11 @@ fn importTable(
     var diagnostics: Diagnostics = .{};
     const table_writer = cache.writer();
     try table_writer.header(.{ .names = names }, types, &diagnostics);
+    const row_writer = (try table_writer.rowWriters(1, &diagnostics))[0];
     for (rows) |values| {
-        try table_writer.row(.{ .values = values }, &diagnostics);
+        try row_writer.row(.{ .values = values }, &diagnostics);
     }
+    try row_writer.endBlock(0, &diagnostics);
     try table_writer.finish(&diagnostics);
 }
 
@@ -375,9 +522,19 @@ test "reads back typed values" {
         &.{ "age", "price", "paid", "day" },
         &.{ .integer, .decimal, .boolean, .{ .date = .year_month_day_dash } },
         &.{
-            &.{ .{ .integer = -31 }, .{ .decimal = 1.5 }, .{ .boolean = true }, .{ .date = 19797 } },
+            &.{
+                .{ .integer = -31 },
+                .{ .decimal = 1.5 },
+                .{ .boolean = true },
+                .{ .date = 19797 },
+            },
             &.{ .empty, .empty, .empty, .empty },
-            &.{ .{ .integer = 0 }, .{ .decimal = 0 }, .{ .boolean = false }, .{ .date = -1 } },
+            &.{
+                .{ .integer = 0 },
+                .{ .decimal = 0 },
+                .{ .boolean = false },
+                .{ .date = -1 },
+            },
         },
     );
 
@@ -418,6 +575,45 @@ test "reads a table without rows" {
         2,
         (try cache.table().header(&diagnostics)).names.len,
     );
+}
+
+test "reads back rows from blocks written out of order, ends unaligned" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "sales.csv", .data = "" });
+
+    var writer: CacheWriter = .new(testing.io, testing.allocator, tmp.dir, "sales.tabl", "sales.csv");
+    defer writer.close();
+    writer.narrow_limit = 6;
+    var diagnostics: Diagnostics = .{};
+    const table_writer = writer.writer();
+    try table_writer.header(.{ .names = &.{ "city", "age" } }, &.{ .text, .integer }, &diagnostics);
+    const row_writer = (try table_writer.rowWriters(1, &diagnostics))[0];
+    try row_writer.row(.{ .values = &.{ .{ .text = "ab" }, .{ .integer = 4 } } }, &diagnostics);
+    try row_writer.endBlock(1, &diagnostics);
+    try row_writer.row(.{ .values = &.{ .{ .text = "Paris" }, .{ .integer = 1 } } }, &diagnostics);
+    try row_writer.row(.{ .values = &.{ .{ .text = "Lyon" }, .empty } }, &diagnostics);
+    try row_writer.row(.{ .values = &.{ .empty, .{ .integer = 3 } } }, &diagnostics);
+    try row_writer.endBlock(0, &diagnostics);
+    try table_writer.finish(&diagnostics);
+
+    var cache: CacheTable = .new(testing.io, testing.allocator, tmp.dir, "sales.tabl");
+    defer cache.close();
+    const table = cache.table();
+    try testing.expectEqual(4, try table.rowCount(&diagnostics));
+
+    const expected = [_][2]Value{
+        .{ .{ .text = "Paris" }, .{ .integer = 1 } },
+        .{ .{ .text = "Lyon" }, .empty },
+        .{ .empty, .{ .integer = 3 } },
+        .{ .{ .text = "ab" }, .{ .integer = 4 } },
+    };
+    for (expected, 0..) |values, row| {
+        errdefer std.debug.print("row: {d}\n", .{row});
+        for (values, 0..) |expected_value, column| {
+            try testing.expectEqualDeep(expected_value, table.value(@intCast(row), column));
+        }
+    }
 }
 
 fn removeCache(dir: std.Io.Dir) !void {
@@ -482,6 +678,13 @@ fn extendBytes(dir: std.Io.Dir) !void {
     );
 }
 
+fn shortenLastEnd(dir: std.Io.Dir) !void {
+    try dir.writeFile(
+        testing.io,
+        .{ .sub_path = "sales.tabl/0.ends", .data = &.{ 5, 0, 0, 0, 8, 0, 0, 0 } },
+    );
+}
+
 test "refuses a damaged cache" {
     const Case = struct {
         name: []const u8,
@@ -538,7 +741,7 @@ test "refuses a damaged cache" {
             .name = "error_truncated_values",
             .damage = truncateValues,
             .expected = TableError.Malformed,
-            .message = "file size does not match the row count",
+            .message = "file size does not match meta.json",
             .path = "sales.tabl/1.values",
         },
         .{
@@ -552,19 +755,26 @@ test "refuses a damaged cache" {
             .name = "error_empty_mask_too_long",
             .damage = extendEmptyMask,
             .expected = TableError.Malformed,
-            .message = "empty mask size does not match the row count",
+            .message = "empty mask size does not match meta.json",
             .path = "sales.tabl/1.empty",
         },
         .{
             .name = "error_truncated_ends",
             .damage = truncateEnds,
             .expected = TableError.Malformed,
-            .message = "file size does not match the row count",
+            .message = "file size does not match meta.json",
             .path = "sales.tabl/0.ends",
         },
         .{
-            .name = "error_bytes_longer_than_ends",
+            .name = "error_bytes_longer_than_meta",
             .damage = extendBytes,
+            .expected = TableError.Malformed,
+            .message = "file size does not match meta.json",
+            .path = "sales.tabl/0.bytes",
+        },
+        .{
+            .name = "error_last_end_before_bytes_end",
+            .damage = shortenLastEnd,
             .expected = TableError.Malformed,
             .message = "value positions do not match the text size",
             .path = "sales.tabl/0.ends",

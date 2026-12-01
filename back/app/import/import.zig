@@ -31,6 +31,8 @@ pub const ImportOptions = struct {
     /// How many threads infer the types, each on its own part of the rows.
     /// With a sample, a single thread reads it.
     threads: usize = 1,
+    /// About how many bytes of the source make one block of the table.
+    block_size: u64 = 8 * 1024 * 1024,
 };
 
 pub const Import = struct {
@@ -43,7 +45,8 @@ pub const Import = struct {
     }
 
     /// Reads the source twice: once to infer the type of each column,
-    /// then again to write every row with its values converted.
+    /// then again to write every row with its values converted,
+    /// one block for each part of about `block_size` bytes.
     /// `io` runs the threads of the inference: `allocator` must be thread-safe.
     pub fn run(
         self: Import,
@@ -135,15 +138,22 @@ pub const Import = struct {
         const values = try allocator.alloc(Value, types.len);
         defer allocator.free(values);
 
-        const row_reader = (try self.reader.rowReaders(1, diagnostics))[0];
+        const size = try self.reader.size(diagnostics);
+        const count = @max(1, std.math.divCeil(u64, size, self.options.block_size) catch unreachable);
+        const row_readers = try self.reader.rowReaders(@intCast(count), diagnostics);
+        const row_writer = (try self.writer.rowWriters(1, diagnostics))[0];
+
         var rows: u64 = 0;
-        while (try row_reader.next(diagnostics)) |row| {
-            for (row.values, types, values, header.names) |value, column_type, *converted, name| {
-                converted.* = convert(value, column_type, self.options.decimal_mark) orelse
-                    return mismatch(rows + 1, name, value.text, column_type, diagnostics);
+        for (row_readers, 0..) |row_reader, part| {
+            while (try row_reader.next(diagnostics)) |row| {
+                for (row.values, types, values, header.names) |value, column_type, *converted, name| {
+                    converted.* = convert(value, column_type, self.options.decimal_mark) orelse
+                        return mismatch(rows + 1, name, value.text, column_type, diagnostics);
+                }
+                try row_writer.row(.{ .values = values }, diagnostics);
+                rows += 1;
             }
-            try self.writer.row(.{ .values = values }, diagnostics);
-            rows += 1;
+            try row_writer.endBlock(part, diagnostics);
         }
         return rows;
     }
@@ -220,9 +230,9 @@ test "run copies every row" {
     try std.testing.expectEqual(Summary{ .rows = 2, .columns = 2 }, summary);
     try std.testing.expectEqual(0, diagnostics.size);
     try std.testing.expectEqualStrings("city", writer.names[1]);
-    try std.testing.expectEqual(2, writer.rows.items.len);
-    try std.testing.expectEqualDeep(Value{ .text = "Bob" }, writer.rows.items[1][0]);
-    try std.testing.expectEqualDeep(Value.empty, writer.rows.items[1][1]);
+    try std.testing.expectEqual(2, (try writer.rows()).len);
+    try std.testing.expectEqualDeep(Value{ .text = "Bob" }, (try writer.rows())[1][0]);
+    try std.testing.expectEqualDeep(Value.empty, (try writer.rows())[1][1]);
     try std.testing.expect(writer.finished);
 }
 
@@ -246,11 +256,11 @@ test "run converts the values to the inferred types" {
     );
     try std.testing.expectEqualDeep(
         &[_]Value{ .{ .integer = 1 }, .{ .text = "Paris" }, .{ .date = 1 } },
-        writer.rows.items[0],
+        (try writer.rows())[0],
     );
     try std.testing.expectEqualDeep(
         &[_]Value{ .{ .integer = 2 }, .empty, .empty },
-        writer.rows.items[1],
+        (try writer.rows())[1],
     );
 }
 
@@ -271,11 +281,11 @@ test "run reads decimals with a comma" {
     try std.testing.expectEqualDeep(&[_]ColumnType{ .decimal, .text }, writer.types);
     try std.testing.expectEqualDeep(
         &[_]Value{ .{ .decimal = 1.5 }, .{ .text = "1.5" } },
-        writer.rows.items[0],
+        (try writer.rows())[0],
     );
     try std.testing.expectEqualDeep(
         &[_]Value{ .{ .decimal = 2 }, .{ .text = "2" } },
-        writer.rows.items[1],
+        (try writer.rows())[1],
     );
 }
 
@@ -298,7 +308,7 @@ test "run infers the types from the sample only" {
     try std.testing.expectEqualDeep(&[_]ColumnType{ .integer, .text }, writer.types);
     try std.testing.expectEqualDeep(
         &[_]Value{ .{ .integer = 2 }, .{ .text = "3" } },
-        writer.rows.items[1],
+        (try writer.rows())[1],
     );
 }
 
@@ -321,7 +331,7 @@ test "run stops on a value that does not fit the sample" {
     );
 
     try std.testing.expect(!writer.finished);
-    try std.testing.expectEqual(1, writer.rows.items.len);
+    try std.testing.expectEqual(0, (try writer.rows()).len);
     try std.testing.expectEqual(2, diagnostics.size);
     const cause = diagnostics.last().?.cause.?;
     try std.testing.expectEqual(.app, cause.layer);
@@ -350,8 +360,36 @@ test "run infers the types on every part" {
         .run(std.testing.io, std.testing.allocator, &diagnostics);
 
     try std.testing.expectEqualDeep(&[_]ColumnType{.decimal}, writer.types);
-    try std.testing.expectEqual(3, writer.rows.items.len);
-    try std.testing.expectEqualDeep(&[_]Value{.{ .decimal = 1 }}, writer.rows.items[0]);
+    try std.testing.expectEqual(3, (try writer.rows()).len);
+    try std.testing.expectEqualDeep(&[_]Value{.{ .decimal = 1 }}, (try writer.rows())[0]);
+}
+
+test "run writes one block for each part of block_size bytes" {
+    const rows = [_]Row{
+        .{ .values = &.{.{ .text = "1" }} },
+        .{ .values = &.{.{ .text = "2" }} },
+        .{ .values = &.{.{ .text = "3" }} },
+    };
+    var reader: MockReader = .{
+        .names = &.{"id"},
+        .rows = &rows,
+        .parts = &.{ rows[0..1], rows[1..] },
+        .bytes = 20,
+    };
+    var writer: MockWriter = .new(std.testing.allocator);
+    defer writer.deinit();
+    var diagnostics: Diagnostics = .{};
+
+    const summary = try Import.new(reader.reader(), writer.writer(), .{ .block_size = 10 })
+        .run(std.testing.io, std.testing.allocator, &diagnostics);
+
+    try std.testing.expectEqual(3, summary.rows);
+    try std.testing.expectEqual(2, writer.blocks.items.len);
+    try std.testing.expectEqual(0, writer.blocks.items[0].part);
+    try std.testing.expectEqual(1, writer.blocks.items[0].rows.len);
+    try std.testing.expectEqual(1, writer.blocks.items[1].part);
+    try std.testing.expectEqual(2, writer.blocks.items[1].rows.len);
+    try std.testing.expectEqualDeep(&[_]Value{.{ .integer = 3 }}, (try writer.rows())[2]);
 }
 
 test "run reports the failure of a part" {
@@ -375,7 +413,7 @@ test "run reports the failure of a part" {
             .run(std.testing.io, std.testing.allocator, &diagnostics),
     );
 
-    try std.testing.expectEqual(0, writer.rows.items.len);
+    try std.testing.expectEqual(0, (try writer.rows()).len);
     try std.testing.expectEqual(2, diagnostics.size);
     const latest = diagnostics.last().?;
     try std.testing.expectEqual(.app, latest.layer);
@@ -403,6 +441,20 @@ test "run stops on a failure and does not finish" {
             .name = "error_writer_header",
             .reader_failure = null,
             .writer_failure = .{ .call = .header, .err = error.Unwritable },
+            .expected = error.Unwritable,
+            .written_rows = 0,
+        },
+        .{
+            .name = "error_writer_row_writers",
+            .reader_failure = null,
+            .writer_failure = .{ .call = .row_writers, .err = error.Unwritable },
+            .expected = error.Unwritable,
+            .written_rows = 0,
+        },
+        .{
+            .name = "error_writer_end_block",
+            .reader_failure = null,
+            .writer_failure = .{ .call = .end_block, .err = error.Unwritable },
             .expected = error.Unwritable,
             .written_rows = 0,
         },
@@ -441,7 +493,7 @@ test "run stops on a failure and does not finish" {
         );
 
         try std.testing.expect(!writer.finished);
-        try std.testing.expectEqual(case.written_rows, writer.rows.items.len);
+        try std.testing.expectEqual(case.written_rows, (try writer.rows()).len);
         try std.testing.expectEqual(2, diagnostics.size);
         const latest = diagnostics.last().?;
         try std.testing.expectEqual(.app, latest.layer);

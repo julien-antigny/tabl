@@ -61,13 +61,14 @@ for size_of_csv in size_of_csvs:
 root = Path(__file__).parent.parent
 clone = path.parent / "clone"
 for ref in args.refs:
-    subprocess.run(f"git clone --branch {ref} {root} {clone}", shell=True, check=False)
+    subprocess.run(f"rm -rf {clone}", shell=True, check=True)
+    subprocess.run(f"git clone --branch {ref} {root} {clone}", shell=True, check=True)
     subprocess.run(
         f"cd {clone} && zig build -Doptimize=ReleaseFast -p ../bin/{ref}",
         shell=True,
-        check=False,
+        check=True,
     )
-    subprocess.run(f"rm -rf {clone}", shell=True, check=False)
+    subprocess.run(f"rm -rf {clone}", shell=True, check=True)
 
 # Third step : run benchmarks
 repeat = 5

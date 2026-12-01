@@ -1,8 +1,9 @@
 const std = @import("std");
 const Diagnostics = @import("../diagnostic.zig").Diagnostics;
 const Header = @import("header.zig").Header;
-const Row = @import("row.zig").Row;
 const Writer = @import("writer.zig").Writer;
+const RowWriter = @import("row_writer.zig").RowWriter;
+const MockRowWriter = @import("row_writer_mock.zig").MockRowWriter;
 const TableError = @import("errors.zig").TableError;
 const Value = @import("value.zig").Value;
 const ColumnType = @import("type/type.zig").ColumnType;
@@ -12,11 +13,19 @@ pub const MockWriter = struct {
     failure: ?Failure = null,
     names: []const []const u8 = &.{},
     types: []const ColumnType = &.{},
-    rows: std.ArrayList([]const Value) = .empty,
+    /// The ended blocks, in the order they ended.
+    blocks: std.ArrayList(Block) = .empty,
+    mock_row_writers: []MockRowWriter = &.{},
+    row_writers: []RowWriter = &.{},
     started: bool = false,
     finished: bool = false,
 
-    pub const Call = enum { header, row, finish };
+    pub const Call = enum { header, row_writers, row, end_block, finish };
+
+    pub const Block = struct {
+        part: usize,
+        rows: []const []const Value,
+    };
 
     pub const Failure = struct {
         call: Call,
@@ -34,8 +43,25 @@ pub const MockWriter = struct {
     pub fn writer(self: *MockWriter) Writer {
         return .{
             .ptr = self,
-            .vtable = &.{ .header = header, .row = row, .finish = finish },
+            .vtable = &.{ .header = header, .rowWriters = rowWriters, .finish = finish },
         };
+    }
+
+    /// The rows of the ended blocks, ordered by part.
+    pub fn rows(self: *MockWriter) error{OutOfMemory}![]const []const Value {
+        const allocator = self.arena.allocator();
+        const blocks = try allocator.dupe(Block, self.blocks.items);
+        std.mem.sort(Block, blocks, {}, partBefore);
+
+        var all: std.ArrayList([]const Value) = .empty;
+        for (blocks) |block| {
+            try all.appendSlice(allocator, block.rows);
+        }
+        return all.items;
+    }
+
+    fn partBefore(_: void, a: Block, b: Block) bool {
+        return a.part < b.part;
     }
 
     fn header(
@@ -54,18 +80,23 @@ pub const MockWriter = struct {
         self.started = true;
     }
 
-    fn row(
+    fn rowWriters(
         ptr: *anyopaque,
-        value: Row,
+        count: usize,
         diagnostics: *Diagnostics,
-    ) TableError!void {
+    ) TableError![]const RowWriter {
         const self: *MockWriter = @ptrCast(@alignCast(ptr));
         std.debug.assert(self.started and !self.finished);
-        std.debug.assert(value.values.len == self.names.len);
 
-        try self.failOn(.row, diagnostics);
-        const values = try self.copyValues(value.values);
-        try self.rows.append(self.arena.allocator(), values);
+        try self.failOn(.row_writers, diagnostics);
+        const allocator = self.arena.allocator();
+        self.mock_row_writers = try allocator.alloc(MockRowWriter, count);
+        self.row_writers = try allocator.alloc(RowWriter, count);
+        for (self.mock_row_writers, self.row_writers) |*mock_row_writer, *row_writer| {
+            mock_row_writer.* = .{ .writer = self };
+            row_writer.* = mock_row_writer.rowWriter();
+        }
+        return self.row_writers;
     }
 
     fn finish(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!void {
@@ -76,7 +107,7 @@ pub const MockWriter = struct {
         self.finished = true;
     }
 
-    fn failOn(
+    pub fn failOn(
         self: *MockWriter,
         call: Call,
         diagnostics: *Diagnostics,
@@ -106,7 +137,7 @@ pub const MockWriter = struct {
         return copies;
     }
 
-    fn copyValues(
+    pub fn copyValues(
         self: *MockWriter,
         values: []const Value,
     ) error{OutOfMemory}![]const Value {

@@ -16,6 +16,10 @@ pub const Reader = struct {
             ptr: *anyopaque,
             diagnostics: *Diagnostics,
         ) TableError!Header,
+        size: *const fn (
+            ptr: *anyopaque,
+            diagnostics: *Diagnostics,
+        ) TableError!u64,
         rowReaders: *const fn (
             ptr: *anyopaque,
             count: usize,
@@ -29,6 +33,13 @@ pub const Reader = struct {
     /// On error, at least one entry is pushed onto `diagnostics`.
     pub fn header(self: Reader, diagnostics: *Diagnostics) TableError!Header {
         return self.vtable.header(self.ptr, diagnostics);
+    }
+
+    /// Returns the size of the rows in the source, in bytes: it tells how
+    /// many row readers to ask for, to get parts of a given size.
+    /// On error, at least one entry is pushed onto `diagnostics`.
+    pub fn size(self: Reader, diagnostics: *Diagnostics) TableError!u64 {
+        return self.vtable.size(self.ptr, diagnostics);
     }
 
     /// Returns at most `count` row readers, at least one: each reads a part

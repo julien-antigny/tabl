@@ -2,7 +2,7 @@ const std = @import("std");
 const CacheError = @import("errors.zig").CacheError;
 const Type = @import("../../../core/table/type/type.zig").Type;
 const Value = @import("../../../core/table/value.zig").Value;
-const widthOf = @import("values_file.zig").widthOf;
+const widthOf = @import("block_draft.zig").widthOf;
 
 /// `N.values` read back: one fixed-width value per row, little-endian.
 pub const ValuesColumn = struct {

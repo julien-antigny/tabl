@@ -15,7 +15,23 @@ pub const Source = struct {
 pub const Column = struct {
     name: []const u8,
     type: Type,
+};
+
+/// A group of rows written one after another in every column file.
+/// Blocks are listed in the order of the files, which is not always
+/// the order of the rows: `first_row` says where the block starts.
+pub const Block = struct {
+    first_row: u32,
+    rows: u32,
+    columns: []const BlockColumn,
+};
+
+/// What a block says about one column: only a text column has something.
+pub const BlockColumn = struct {
+    /// 32 or 64: the size of each end position in `N.ends`.
     offset_width: ?u32 = null,
+    /// The size of the texts of the block in `N.bytes`.
+    bytes: ?u64 = null,
 };
 
 pub const Meta = struct {
@@ -24,6 +40,7 @@ pub const Meta = struct {
     rows: u32,
     source: Source,
     columns: []const Column,
+    blocks: []const Block,
 };
 
 pub fn parse(
@@ -37,7 +54,7 @@ pub fn parse(
     }) catch |err| return fromJson(err);
     errdefer parsed.deinit();
 
-    try check(parsed.value);
+    try check(allocator, parsed.value);
     return parsed;
 }
 
@@ -70,19 +87,64 @@ fn identify(allocator: std.mem.Allocator, bytes: []const u8) CacheError!void {
     }
 }
 
-fn check(meta: Meta) CacheError!void {
-    for (meta.columns) |column| {
-        if (column.type == .text) {
-            const width = column.offset_width orelse return CacheError.InvalidOffsetWidth;
-            if (width != 32 and width != 64) return CacheError.InvalidOffsetWidth;
-        } else if (column.offset_width != null) {
-            return CacheError.InvalidOffsetWidth;
+fn check(allocator: std.mem.Allocator, meta: Meta) CacheError!void {
+    for (meta.blocks) |block| {
+        if (block.columns.len != meta.columns.len) return CacheError.InvalidBlocks;
+        for (meta.columns, block.columns) |column, block_column| {
+            try checkBlockColumn(column.type, block_column);
         }
     }
+    try checkRowsCovered(allocator, meta.blocks, meta.rows);
 
     if (!std.fs.path.isAbsolute(meta.source.path)) {
         return CacheError.PathIsNotAbsolute;
     }
+}
+
+fn checkBlockColumn(
+    column_type: Type,
+    block_column: BlockColumn,
+) CacheError!void {
+    if (column_type != .text) {
+        if (block_column.offset_width != null) {
+            return CacheError.InvalidOffsetWidth;
+        }
+        if (block_column.bytes != null) {
+            return CacheError.InvalidBlocks;
+        }
+
+        return;
+    }
+    const width = block_column.offset_width orelse return CacheError
+        .InvalidOffsetWidth;
+
+    if (width != 32 and width != 64) return CacheError.InvalidOffsetWidth;
+    if (block_column.bytes == null) return CacheError.InvalidBlocks;
+}
+
+/// Sorted by first row, the blocks follow each other from row 0 to `rows`,
+/// without a gap or an overlap.
+fn checkRowsCovered(
+    allocator: std.mem.Allocator,
+    blocks: []const Block,
+    rows: u32,
+) CacheError!void {
+    const sorted = try allocator.dupe(Block, blocks);
+    defer allocator.free(sorted);
+    std.mem.sort(Block, sorted, {}, startsBefore);
+
+    var next_row: u64 = 0;
+    for (sorted) |block| {
+        if (block.first_row != next_row) return CacheError.InvalidBlocks;
+        next_row += block.rows;
+    }
+    if (next_row != rows) return CacheError.InvalidBlocks;
+}
+
+/// An empty block comes first among blocks starting on the same row.
+fn startsBefore(_: void, a: Block, b: Block) bool {
+    if (a.first_row != b.first_row) return a.first_row < b.first_row;
+    return a.rows < b.rows;
 }
 
 fn fromJson(err: std.json.ParseError(std.json.Scanner)) CacheError {
@@ -93,18 +155,28 @@ fn fromJson(err: std.json.ParseError(std.json.Scanner)) CacheError {
 }
 
 test "check" {
+    const columns: []const Column = &.{
+        .{ .name = "city", .type = .text },
+        .{ .name = "age", .type = .integer },
+    };
+    const city: BlockColumn = .{ .offset_width = 32, .bytes = 10 };
     const valid: Meta = .{
         .format = format_name,
         .version = current_version,
-        .rows = 2,
+        .rows = 5,
         .source = .{
             .path = "/data/sales.csv",
             .size = 42,
             .modified_ns = 0,
         },
-        .columns = &.{
-            .{ .name = "city", .type = .text, .offset_width = 32 },
-            .{ .name = "notes", .type = .text, .offset_width = 64 },
+        .columns = columns,
+        .blocks = &.{
+            .{ .first_row = 3, .rows = 2, .columns = &.{ city, .{} } },
+            .{
+                .first_row = 0,
+                .rows = 3,
+                .columns = &.{ .{ .offset_width = 64, .bytes = 13 }, .{} },
+            },
         },
     };
 
@@ -114,20 +186,15 @@ test "check" {
         expected: ?CacheError,
     };
 
-    var bad_width = valid;
-    bad_width.columns = &.{
-        .{ .name = "city", .type = .text, .offset_width = 32 },
-        .{ .name = "notes", .type = .text, .offset_width = 16 },
-    };
+    var no_rows = valid;
+    no_rows.rows = 0;
+    no_rows.blocks = &.{};
 
-    var text_without_width = valid;
-    text_without_width.columns = &.{
-        .{ .name = "city", .type = .text },
-    };
-
-    var integer_with_width = valid;
-    integer_with_width.columns = &.{
-        .{ .name = "age", .type = .integer, .offset_width = 32 },
+    var empty_blocks = valid;
+    empty_blocks.blocks = &.{
+        .{ .first_row = 0, .rows = 5, .columns = &.{ city, .{} } },
+        .{ .first_row = 0, .rows = 0, .columns = &.{ city, .{} } },
+        .{ .first_row = 5, .rows = 0, .columns = &.{ city, .{} } },
     };
 
     var typed_columns = valid;
@@ -137,22 +204,87 @@ test "check" {
         .{ .name = "paid", .type = .boolean },
         .{ .name = "day", .type = .date },
     };
+    typed_columns.blocks = &.{
+        .{ .first_row = 0, .rows = 5, .columns = &.{ .{}, .{}, .{}, .{} } },
+    };
 
-    var no_columns = valid;
-    no_columns.columns = &.{};
+    var gap = valid;
+    gap.blocks = &.{
+        .{ .first_row = 0, .rows = 2, .columns = &.{ city, .{} } },
+        .{ .first_row = 3, .rows = 2, .columns = &.{ city, .{} } },
+    };
+
+    var overlap = valid;
+    overlap.blocks = &.{
+        .{ .first_row = 0, .rows = 3, .columns = &.{ city, .{} } },
+        .{ .first_row = 2, .rows = 3, .columns = &.{ city, .{} } },
+    };
+
+    var too_few_rows = valid;
+    too_few_rows.rows = 6;
+
+    var too_many_rows = valid;
+    too_many_rows.rows = 4;
+
+    var missing_column = valid;
+    missing_column.blocks = &.{
+        .{ .first_row = 0, .rows = 5, .columns = &.{city} },
+    };
+
+    var text_without_width = valid;
+    text_without_width.blocks = &.{
+        .{ .first_row = 0, .rows = 5, .columns = &.{ .{ .bytes = 10 }, .{} } },
+    };
+
+    var text_without_bytes = valid;
+    text_without_bytes.blocks = &.{
+        .{
+            .first_row = 0,
+            .rows = 5,
+            .columns = &.{ .{ .offset_width = 32 }, .{} },
+        },
+    };
+
+    var bad_width = valid;
+    bad_width.blocks = &.{
+        .{
+            .first_row = 0,
+            .rows = 5,
+            .columns = &.{ .{ .offset_width = 16, .bytes = 10 }, .{} },
+        },
+    };
+
+    var integer_with_width = valid;
+    integer_with_width.blocks = &.{
+        .{
+            .first_row = 0,
+            .rows = 5,
+            .columns = &.{ city, .{ .offset_width = 32 } },
+        },
+    };
+
+    var integer_with_bytes = valid;
+    integer_with_bytes.blocks = &.{
+        .{ .first_row = 0, .rows = 5, .columns = &.{ city, .{ .bytes = 10 } } },
+    };
 
     var invalid_path = valid;
     invalid_path.source.path = "sales.csv";
 
     const cases = [_]Case{
         .{
-            .name = "ok_valid",
+            .name = "ok_blocks_out_of_order",
             .meta = valid,
             .expected = null,
         },
         .{
-            .name = "ok_no_columns",
-            .meta = no_columns,
+            .name = "ok_no_rows",
+            .meta = no_rows,
+            .expected = null,
+        },
+        .{
+            .name = "ok_empty_blocks",
+            .meta = empty_blocks,
             .expected = null,
         },
         .{
@@ -161,8 +293,43 @@ test "check" {
             .expected = null,
         },
         .{
+            .name = "error_gap",
+            .meta = gap,
+            .expected = CacheError.InvalidBlocks,
+        },
+        .{
+            .name = "error_overlap",
+            .meta = overlap,
+            .expected = CacheError.InvalidBlocks,
+        },
+        .{
+            .name = "error_blocks_miss_rows",
+            .meta = too_few_rows,
+            .expected = CacheError.InvalidBlocks,
+        },
+        .{
+            .name = "error_blocks_past_rows",
+            .meta = too_many_rows,
+            .expected = CacheError.InvalidBlocks,
+        },
+        .{
+            .name = "error_block_missing_column",
+            .meta = missing_column,
+            .expected = CacheError.InvalidBlocks,
+        },
+        .{
             .name = "error_text_without_offset_width",
             .meta = text_without_width,
+            .expected = CacheError.InvalidOffsetWidth,
+        },
+        .{
+            .name = "error_text_without_bytes",
+            .meta = text_without_bytes,
+            .expected = CacheError.InvalidBlocks,
+        },
+        .{
+            .name = "error_invalid_offset_width",
+            .meta = bad_width,
             .expected = CacheError.InvalidOffsetWidth,
         },
         .{
@@ -171,9 +338,9 @@ test "check" {
             .expected = CacheError.InvalidOffsetWidth,
         },
         .{
-            .name = "error_invalid_offset_width",
-            .meta = bad_width,
-            .expected = CacheError.InvalidOffsetWidth,
+            .name = "error_integer_with_bytes",
+            .meta = integer_with_bytes,
+            .expected = CacheError.InvalidBlocks,
         },
         .{
             .name = "error_path_is_not_absolute",
@@ -186,9 +353,12 @@ test "check" {
         errdefer std.debug.print("case: {s}\n", .{case.name});
 
         if (case.expected) |expected| {
-            try std.testing.expectError(expected, check(case.meta));
+            try std.testing.expectError(
+                expected,
+                check(std.testing.allocator, case.meta),
+            );
         } else {
-            try check(case.meta);
+            try check(std.testing.allocator, case.meta);
         }
     }
 }
@@ -201,9 +371,12 @@ test "parse reads a valid meta" {
         \\  "rows": 2,
         \\  "source": { "path": "/data/sales.csv", "size": 42, "modified_ns": -5 },
         \\  "columns": [
-        \\    { "name": "city", "type": "text", "offset_width": 32 },
-        \\    { "name": "notes", "type": "text", "offset_width": 64 },
+        \\    { "name": "city", "type": "text" },
         \\    { "name": "age", "type": "integer" }
+        \\  ],
+        \\  "blocks": [
+        \\    { "first_row": 1, "rows": 1, "columns": [{ "offset_width": 64, "bytes": 5 }, {}] },
+        \\    { "first_row": 0, "rows": 1, "columns": [{ "offset_width": 32, "bytes": 3 }, {}] }
         \\  ]
         \\}
     ;
@@ -216,11 +389,15 @@ test "parse reads a valid meta" {
     try std.testing.expectEqualStrings("/data/sales.csv", meta.source.path);
     try std.testing.expectEqual(42, meta.source.size);
     try std.testing.expectEqual(-5, meta.source.modified_ns);
-    try std.testing.expectEqual(3, meta.columns.len);
-    try std.testing.expectEqualStrings("notes", meta.columns[1].name);
-    try std.testing.expectEqual(64, meta.columns[1].offset_width);
-    try std.testing.expectEqual(.integer, meta.columns[2].type);
-    try std.testing.expectEqual(null, meta.columns[2].offset_width);
+    try std.testing.expectEqual(2, meta.columns.len);
+    try std.testing.expectEqualStrings("age", meta.columns[1].name);
+    try std.testing.expectEqual(.integer, meta.columns[1].type);
+    try std.testing.expectEqual(2, meta.blocks.len);
+    try std.testing.expectEqual(1, meta.blocks[0].first_row);
+    try std.testing.expectEqual(64, meta.blocks[0].columns[0].offset_width);
+    try std.testing.expectEqual(5, meta.blocks[0].columns[0].bytes);
+    try std.testing.expectEqual(null, meta.blocks[0].columns[1].offset_width);
+    try std.testing.expectEqual(null, meta.blocks[0].columns[1].bytes);
 }
 
 test "parse fails" {
@@ -293,10 +470,18 @@ test "parse fails" {
             .expected = CacheError.InvalidMeta,
         },
         .{
+            .name = "error_missing_blocks",
+            .bytes =
+            \\{ "format": "tabl-cache", "version": 1, "rows": 0, "columns": [],
+            \\  "source": { "path": "/a.csv", "size": 0, "modified_ns": 0 } }
+            ,
+            .expected = CacheError.InvalidMeta,
+        },
+        .{
             .name = "error_column_without_name",
             .bytes =
-            \\{ "format": "tabl-cache", "version": 1, "rows": 0,
-            \\  "columns": [ { "type": "text", "offset_width": 32 } ],
+            \\{ "format": "tabl-cache", "version": 1, "rows": 0, "blocks": [],
+            \\  "columns": [ { "type": "text" } ],
             \\  "source": { "path": "/a.csv", "size": 0, "modified_ns": 0 } }
             ,
             .expected = CacheError.InvalidMeta,
@@ -304,7 +489,7 @@ test "parse fails" {
         .{
             .name = "error_unknown_type",
             .bytes =
-            \\{ "format": "tabl-cache", "version": 1, "rows": 0,
+            \\{ "format": "tabl-cache", "version": 1, "rows": 0, "blocks": [],
             \\  "columns": [ { "name": "city", "type": "color" } ],
             \\  "source": { "path": "/a.csv", "size": 0, "modified_ns": 0 } }
             ,
@@ -313,7 +498,7 @@ test "parse fails" {
         .{
             .name = "error_unknown_field",
             .bytes =
-            \\{ "format": "tabl-cache", "version": 1, "rows": 0, "columns": [], "extra": true,
+            \\{ "format": "tabl-cache", "version": 1, "rows": 0, "columns": [], "blocks": [], "extra": true,
             \\  "source": { "path": "/a.csv", "size": 0, "modified_ns": 0 } }
             ,
             .expected = CacheError.InvalidMeta,
@@ -329,8 +514,9 @@ test "parse fails" {
         .{
             .name = "error_check_after_parse",
             .bytes =
-            \\{ "format": "tabl-cache", "version": 1, "rows": 0,
-            \\  "columns": [ { "name": "city", "type": "text", "offset_width": 16 } ],
+            \\{ "format": "tabl-cache", "version": 1, "rows": 1,
+            \\  "columns": [ { "name": "city", "type": "text" } ],
+            \\  "blocks": [ { "first_row": 0, "rows": 1, "columns": [{ "offset_width": 16, "bytes": 0 }] } ],
             \\  "source": { "path": "/a.csv", "size": 0, "modified_ns": 0 } }
             ,
             .expected = CacheError.InvalidOffsetWidth,
@@ -357,9 +543,20 @@ test "write then parse gives the same meta" {
             .modified_ns = 1764001234123456789,
         },
         .columns = &.{
-            .{ .name = "city", .type = .text, .offset_width = 32 },
-            .{ .name = "say \"hi\"", .type = .text, .offset_width = 64 },
+            .{ .name = "say \"hi\"", .type = .text },
             .{ .name = "age", .type = .integer },
+        },
+        .blocks = &.{
+            .{
+                .first_row = 2,
+                .rows = 1,
+                .columns = &.{ .{ .offset_width = 64, .bytes = 7 }, .{} },
+            },
+            .{
+                .first_row = 0,
+                .rows = 2,
+                .columns = &.{ .{ .offset_width = 32, .bytes = 9 }, .{} },
+            },
         },
     };
 
@@ -371,5 +568,7 @@ test "write then parse gives the same meta" {
     defer parsed.deinit();
 
     try std.testing.expectEqualDeep(meta, parsed.value);
-    try std.testing.expect(std.mem.indexOf(u8, writer.buffered(), "null") == null);
+    try std.testing.expect(
+        std.mem.indexOf(u8, writer.buffered(), "null") == null,
+    );
 }
