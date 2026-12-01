@@ -3,6 +3,7 @@ pub const CacheError = error{
     UnsupportedVersion,
     InvalidMeta,
     InvalidOffsetWidth,
+    InvalidBlocks,
     PathIsNotAbsolute,
     SizeMismatch,
     MaskSizeMismatch,

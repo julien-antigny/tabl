@@ -1,13 +1,14 @@
 const Diagnostics = @import("../diagnostic.zig").Diagnostics;
 const Header = @import("header.zig").Header;
-const Row = @import("row.zig").Row;
+const RowWriter = @import("row_writer.zig").RowWriter;
 const TableError = @import("errors.zig").TableError;
 const ColumnType = @import("type/type.zig").ColumnType;
 
 /// Writes a table once, from its header to its last row.
 ///
-/// Calls follow a fixed order: `header` once, then `row` for each row,
-/// then `finish` once. Calling them in any other order is a programming error.
+/// Calls follow a fixed order: `header` once, then `rowWriters` once,
+/// then the rows through the row writers, then `finish` once.
+/// Calling them in any other order is a programming error.
 ///
 /// The writer does not own its lifecycle: whoever created the adapter
 /// behind it opens and closes the underlying resources.
@@ -22,11 +23,11 @@ pub const Writer = struct {
             types: []const ColumnType,
             diagnostics: *Diagnostics,
         ) TableError!void,
-        row: *const fn (
+        rowWriters: *const fn (
             ptr: *anyopaque,
-            row: Row,
+            count: usize,
             diagnostics: *Diagnostics,
-        ) TableError!void,
+        ) TableError![]const RowWriter,
         finish: *const fn (
             ptr: *anyopaque,
             diagnostics: *Diagnostics,
@@ -50,19 +51,19 @@ pub const Writer = struct {
         return self.vtable.header(self.ptr, value, types, diagnostics);
     }
 
-    /// Appends one row.
+    /// Returns `count` row writers, at least one: each writes its own
+    /// blocks, so several can be written at the same time, one per thread.
     ///
-    /// The row only needs to stay valid during the call, so a row returned
-    /// by `Reader.next` can be passed as is.
-    /// It must have as many values as the header has names:
-    /// passing any other row is a programming error.
+    /// Only the blocks ended before `finish` are part of the table.
+    /// The row writers stay valid until `finish`, or until the adapter
+    /// is closed.
     /// On error, at least one entry is pushed onto `diagnostics`.
-    pub fn row(
+    pub fn rowWriters(
         self: Writer,
-        value: Row,
+        count: usize,
         diagnostics: *Diagnostics,
-    ) TableError!void {
-        return self.vtable.row(self.ptr, value, diagnostics);
+    ) TableError![]const RowWriter {
+        return self.vtable.rowWriters(self.ptr, count, diagnostics);
     }
 
     /// Completes the table.

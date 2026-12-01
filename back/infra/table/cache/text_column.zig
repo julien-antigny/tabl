@@ -8,9 +8,11 @@ comptime {
     }
 }
 
+/// Read in place from the file: a block of 64-bit ends can follow a block
+/// of 32-bit ends, so they are not always aligned.
 pub const Ends = union(enum) {
-    bits32: []const u32,
-    bits64: []const u64,
+    bits32: []align(1) const u32,
+    bits64: []align(1) const u64,
 
     pub fn len(self: Ends) usize {
         return switch (self) {
@@ -31,7 +33,7 @@ pub const TextColumn = struct {
     bytes: []const u8,
 
     pub fn new(
-        ends_bytes: []align(8) const u8,
+        ends_bytes: []const u8,
         bytes: []const u8,
         offset_width: u32,
         rows: u32,
@@ -53,7 +55,7 @@ pub const TextColumn = struct {
     }
 };
 
-fn endsOf(ends_bytes: []align(8) const u8, offset_width: u32, rows: u32) CacheError!Ends {
+fn endsOf(ends_bytes: []const u8, offset_width: u32, rows: u32) CacheError!Ends {
     if (offset_width != 32 and offset_width != 64) {
         return CacheError.InvalidOffsetWidth;
     }

@@ -4,3 +4,4 @@ zig-out/
 __pycache__
 bench/data
 bench/bin
+bench/clone
