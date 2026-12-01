@@ -5,6 +5,7 @@ const Row = @import("../../core/table/row.zig").Row;
 const Value = @import("../../core/table/value.zig").Value;
 const Reader = @import("../../core/table/reader.zig").Reader;
 const RowReader = @import("../../core/table/row_reader.zig").RowReader;
+const RowWriter = @import("../../core/table/row_writer.zig").RowWriter;
 const Writer = @import("../../core/table/writer.zig").Writer;
 const MockReader = @import("../../core/table/reader_mock.zig").MockReader;
 const MockWriter = @import("../../core/table/writer_mock.zig").MockWriter;
@@ -28,8 +29,8 @@ pub const ImportOptions = struct {
     /// How many rows the types are inferred from: null reads every row.
     /// A value after the sample that does not fit its type stops the import.
     sample_rows: ?u64 = null,
-    /// How many threads infer the types, each on its own part of the rows.
-    /// With a sample, a single thread reads it.
+    /// How many threads read the rows, each on its own parts.
+    /// With a sample, a single thread infers the types from it.
     threads: usize = 1,
     /// About how many bytes of the source make one block of the table.
     block_size: u64 = 8 * 1024 * 1024,
@@ -47,7 +48,7 @@ pub const Import = struct {
     /// Reads the source twice: once to infer the type of each column,
     /// then again to write every row with its values converted,
     /// one block for each part of about `block_size` bytes.
-    /// `io` runs the threads of the inference: `allocator` must be thread-safe.
+    /// `io` runs the threads of both reads: `allocator` must be thread-safe.
     pub fn run(
         self: Import,
         io: std.Io,
@@ -70,7 +71,7 @@ pub const Import = struct {
         try self.inferTypes(io, allocator, types, diagnostics);
 
         try self.writer.header(header, types, diagnostics);
-        const rows = try self.copyRows(allocator, header, types, diagnostics);
+        const rows = try self.copyRows(io, allocator, header, types, diagnostics);
         try self.writer.finish(diagnostics);
 
         return .{ .rows = rows, .columns = header.names.len };
@@ -128,34 +129,155 @@ pub const Import = struct {
         tasks[0].inference.result(types);
     }
 
+    /// Runs one task per row writer: each takes the parts one by one.
+    /// On failure, the error reported is the one of the first part,
+    /// whatever the order in which the tasks failed.
     fn copyRows(
         self: Import,
+        io: std.Io,
         allocator: std.mem.Allocator,
         header: Header,
         types: []const ColumnType,
         diagnostics: *Diagnostics,
     ) ImportError!u64 {
-        const values = try allocator.alloc(Value, types.len);
-        defer allocator.free(values);
-
         const size = try self.reader.size(diagnostics);
         const count = @max(1, std.math.divCeil(u64, size, self.options.block_size) catch unreachable);
         const row_readers = try self.reader.rowReaders(@intCast(count), diagnostics);
-        const row_writer = (try self.writer.rowWriters(1, diagnostics))[0];
+        const threads = std.math.clamp(self.options.threads, 1, row_readers.len);
+        const row_writers = try self.writer.rowWriters(threads, diagnostics);
 
-        var rows: u64 = 0;
-        for (row_readers, 0..) |row_reader, part| {
-            while (try row_reader.next(diagnostics)) |row| {
-                for (row.values, types, values, header.names) |value, column_type, *converted, name| {
-                    converted.* = convert(value, column_type, self.options.decimal_mark) orelse
-                        return mismatch(rows + 1, name, value.text, column_type, diagnostics);
-                }
-                try row_writer.row(.{ .values = values }, diagnostics);
-                rows += 1;
-            }
-            try row_writer.endBlock(part, diagnostics);
+        const part_rows = try allocator.alloc(u64, row_readers.len);
+        defer allocator.free(part_rows);
+        @memset(part_rows, 0);
+        var parts: Parts = .{
+            .row_readers = row_readers,
+            .types = types,
+            .decimal_mark = self.options.decimal_mark,
+            .part_rows = part_rows,
+        };
+
+        // Each task writes its values on every row: they start on their
+        // own cache line, so that two cores never write to the same one.
+        const stride = std.mem.alignForward(usize, types.len, std.atomic.cache_line);
+        const values = try allocator.alignedAlloc(
+            Value,
+            .fromByteUnits(std.atomic.cache_line),
+            threads * stride,
+        );
+        defer allocator.free(values);
+
+        const tasks = try allocator.alloc(CopyTask, threads);
+        defer allocator.free(tasks);
+        for (tasks, row_writers, 0..) |*task, row_writer, index| {
+            task.* = .{
+                .parts = &parts,
+                .row_writer = row_writer,
+                .values = values[index * stride ..][0..types.len],
+            };
         }
-        return rows;
+
+        var group: std.Io.Group = .init;
+        for (tasks) |*task| {
+            group.async(io, CopyTask.run, .{task});
+        }
+        try group.await(io);
+
+        const failed_part = parts.failed_part.load(.monotonic);
+        for (tasks) |*task| {
+            const failure = task.failure orelse continue;
+            if (failure.part != failed_part) continue;
+            if (failure.err == error.TypeMismatch) {
+                const at = task.mismatch;
+                const rows_before = sum(part_rows[0..failed_part]);
+                return mismatch(rows_before + at.row + 1, header.names[at.column], at.text, types[at.column], diagnostics);
+            }
+            diagnostics.append(&task.diagnostics);
+            return failure.err;
+        }
+        return sum(part_rows);
+    }
+};
+
+fn sum(values: []const u64) u64 {
+    var total: u64 = 0;
+    for (values) |value| {
+        total += value;
+    }
+    return total;
+}
+
+/// What the copy tasks share. Each part is taken by a single task.
+const Parts = struct {
+    row_readers: []const RowReader,
+    types: []const ColumnType,
+    decimal_mark: DecimalMark,
+    /// The next part to take.
+    next: std.atomic.Value(usize) = .init(0),
+    /// The first part that failed: the parts after it are not taken anymore,
+    /// the parts before it are still copied to the end.
+    failed_part: std.atomic.Value(usize) = .init(std.math.maxInt(usize)),
+    /// The rows of each part, written by the task of the part:
+    /// read once every task has ended.
+    part_rows: []u64,
+};
+
+/// One thread of the copy: it converts the rows of the parts it takes,
+/// then writes them with its own row writer.
+const CopyTask = struct {
+    parts: *Parts,
+    row_writer: RowWriter,
+    values: []Value,
+    diagnostics: Diagnostics = .{},
+    failure: ?Failure = null,
+    /// Set when the failure is `TypeMismatch`.
+    mismatch: Mismatch = undefined,
+
+    const CopyError = TableError || error{TypeMismatch};
+
+    const Failure = struct {
+        part: usize,
+        err: CopyError,
+    };
+
+    /// A value that does not fit the sample, found in the failed part.
+    /// `text` stays valid: the row reader of the part is not read anymore.
+    const Mismatch = struct {
+        row: u64,
+        column: usize,
+        text: []const u8,
+    };
+
+    fn run(self: *CopyTask) void {
+        const parts = self.parts;
+        while (true) {
+            const part = parts.next.fetchAdd(1, .monotonic);
+            if (part >= parts.row_readers.len) return;
+            if (part > parts.failed_part.load(.monotonic)) return;
+
+            self.copyPart(part) catch |err| {
+                self.failure = .{ .part = part, .err = err };
+                _ = parts.failed_part.fetchMin(part, .monotonic);
+                return;
+            };
+        }
+    }
+
+    fn copyPart(self: *CopyTask, part: usize) CopyError!void {
+        const parts = self.parts;
+        const row_reader = parts.row_readers[part];
+        var rows: u64 = 0;
+        while (try row_reader.next(&self.diagnostics)) |row| {
+            for (row.values, parts.types, self.values, 0..) |value, column_type, *converted, column| {
+                converted.* = convert(value, column_type, parts.decimal_mark) orelse {
+                    self.mismatch = .{ .row = rows, .column = column, .text = value.text };
+                    return error.TypeMismatch;
+                };
+            }
+            try self.row_writer.row(.{ .values = self.values }, &self.diagnostics);
+            rows += 1;
+        }
+        try self.row_writer.endBlock(part, &self.diagnostics);
+        parts.part_rows[part] = rows;
     }
 };
 
@@ -498,5 +620,101 @@ test "run stops on a failure and does not finish" {
         const latest = diagnostics.last().?;
         try std.testing.expectEqual(.app, latest.layer);
         try std.testing.expectEqual(.infra, latest.cause.?.layer);
+    }
+}
+
+test "run copies the parts on several threads" {
+    const rows = [_]Row{
+        .{ .values = &.{.{ .text = "1" }} },
+        .{ .values = &.{.{ .text = "2" }} },
+        .{ .values = &.{.{ .text = "3" }} },
+        .{ .values = &.{.{ .text = "4" }} },
+        .{ .values = &.{.{ .text = "5" }} },
+        .{ .values = &.{.{ .text = "6" }} },
+    };
+    var reader: MockReader = .{
+        .names = &.{"id"},
+        .rows = &rows,
+        .parts = &.{ rows[0..1], rows[1..3], rows[3..3], rows[3..5], rows[5..] },
+        .bytes = 50,
+    };
+    var writer: MockWriter = .new(std.testing.allocator);
+    defer writer.deinit();
+    var diagnostics: Diagnostics = .{};
+
+    const summary = try Import.new(reader.reader(), writer.writer(), .{ .threads = 3, .block_size = 10 })
+        .run(std.testing.io, std.testing.allocator, &diagnostics);
+
+    try std.testing.expectEqual(6, summary.rows);
+    try std.testing.expectEqual(5, writer.blocks.items.len);
+    const written = try writer.rows();
+    try std.testing.expectEqual(6, written.len);
+    for (written, 1..) |values, id| {
+        errdefer std.debug.print("id: {d}\n", .{id});
+        try std.testing.expectEqualDeep(&[_]Value{.{ .integer = @intCast(id) }}, values);
+    }
+    try std.testing.expect(writer.finished);
+}
+
+test "run reports the first mismatch of the source, with its row" {
+    const Case = struct {
+        name: []const u8,
+        rows: []const Row,
+        parts: []const []const Row,
+        expected: []const u8,
+    };
+
+    const one = [_]Row{
+        .{ .values = &.{.{ .text = "1" }} },
+        .{ .values = &.{.{ .text = "2" }} },
+        .{ .values = &.{.{ .text = "3" }} },
+        .{ .values = &.{.{ .text = "4" }} },
+        .{ .values = &.{.{ .text = "x" }} },
+    };
+    const two = [_]Row{
+        .{ .values = &.{.{ .text = "1" }} },
+        .{ .values = &.{.{ .text = "2" }} },
+        .{ .values = &.{.{ .text = "x" }} },
+        .{ .values = &.{.{ .text = "3" }} },
+        .{ .values = &.{.{ .text = "y" }} },
+    };
+
+    const cases = [_]Case{
+        .{
+            .name = "error_in_last_part",
+            .rows = &one,
+            .parts = &.{ one[0..2], one[2..3], one[3..] },
+            .expected = "row 5, column \"id\": \"x\" is not of type integer, inferred from the sample",
+        },
+        .{
+            .name = "error_in_two_parts_first_reported",
+            .rows = &two,
+            .parts = &.{ two[0..1], two[1..3], two[3..4], two[4..] },
+            .expected = "row 3, column \"id\": \"x\" is not of type integer, inferred from the sample",
+        },
+    };
+
+    for (cases) |case| {
+        errdefer std.debug.print("case: {s}\n", .{case.name});
+
+        var reader: MockReader = .{
+            .names = &.{"id"},
+            .rows = case.rows,
+            .parts = case.parts,
+            .bytes = 10 * case.parts.len,
+        };
+        var writer: MockWriter = .new(std.testing.allocator);
+        defer writer.deinit();
+        var diagnostics: Diagnostics = .{};
+
+        try std.testing.expectError(
+            error.TypeMismatch,
+            Import.new(reader.reader(), writer.writer(), .{ .sample_rows = 1, .threads = 4, .block_size = 10 })
+                .run(std.testing.io, std.testing.allocator, &diagnostics),
+        );
+
+        try std.testing.expect(!writer.finished);
+        try std.testing.expectEqual(2, diagnostics.size);
+        try std.testing.expectEqualStrings(case.expected, diagnostics.last().?.cause.?.message);
     }
 }

@@ -27,10 +27,24 @@ const AppendFile = struct {
         self.file.close(io);
     }
 
-    fn append(self: *AppendFile, io: std.Io, bytes: []const u8) !void {
-        try self.file.writePositionalAll(io, bytes, self.size);
-        self.size += bytes.len;
+    /// Takes the next `len` bytes of the file and returns where they start.
+    fn reserve(self: *AppendFile, len: usize) u64 {
+        const offset = self.size;
+        self.size += len;
+        return offset;
     }
+
+    fn write(self: AppendFile, io: std.Io, bytes: []const u8, offset: u64) !void {
+        try self.file.writePositionalAll(io, bytes, offset);
+    }
+};
+
+/// Where one column of a block starts in each of its files:
+/// `data` is in `N.values` or `N.ends`, `bytes` in `N.bytes`.
+const ColumnOffsets = struct {
+    empty: u64 = 0,
+    data: u64 = 0,
+    bytes: u64 = 0,
 };
 
 /// The files of one column: `N.empty`, then `N.values` or `N.ends` and `N.bytes`.
@@ -66,14 +80,30 @@ const ColumnFiles = struct {
         }
     }
 
-    /// Writes the bytes of one column of a block at the end of the files.
-    fn append(self: *ColumnFiles, io: std.Io, draft: ColumnDraft) !void {
-        try self.empty.append(io, draft.empty.items);
+    /// Takes the place of one column of a block at the end of the files.
+    fn reserve(self: *ColumnFiles, draft: ColumnDraft) ColumnOffsets {
+        const empty = self.empty.reserve(draft.empty.items.len);
+        return switch (self.data) {
+            .values => |*values| .{
+                .empty = empty,
+                .data = values.reserve(draft.data.values.bytes.items.len),
+            },
+            .text => |*text| .{
+                .empty = empty,
+                .data = text.ends.reserve(draft.data.text.ends.items.len),
+                .bytes = text.bytes.reserve(draft.data.text.bytes.items.len),
+            },
+        };
+    }
+
+    /// Writes one column of a block at the place taken by `reserve`.
+    fn write(self: ColumnFiles, io: std.Io, draft: ColumnDraft, offsets: ColumnOffsets) !void {
+        try self.empty.write(io, draft.empty.items, offsets.empty);
         switch (self.data) {
-            .values => |*values| try values.append(io, draft.data.values.bytes.items),
-            .text => |*text| {
-                try text.ends.append(io, draft.data.text.ends.items);
-                try text.bytes.append(io, draft.data.text.bytes.items);
+            .values => |values| try values.write(io, draft.data.values.bytes.items, offsets.data),
+            .text => |text| {
+                try text.ends.write(io, draft.data.text.ends.items, offsets.data);
+                try text.bytes.write(io, draft.data.text.bytes.items, offsets.bytes);
             },
         }
     }
@@ -101,10 +131,11 @@ pub const CacheWriter = struct {
     source: meta.Source = .{ .path = "", .size = 0, .modified_ns = 0 },
     cache_row_writers: []CacheRowWriter = &.{},
     row_writers: []RowWriter = &.{},
+    /// Guards what the row writers share: the file sizes, `blocks` and `arena`.
+    mutex: std.Io.Mutex = .init,
     /// In the order of the files.
     blocks: std.ArrayList(WrittenBlock) = .empty,
     finished: bool = false,
-    message_buffer: [128]u8 = undefined,
 
     pub fn new(
         io: std.Io,
@@ -218,19 +249,52 @@ pub const CacheWriter = struct {
         self.row_writers = try arena.alloc(RowWriter, count);
         for (cache_row_writers, self.row_writers, 0..) |*cache_row_writer, *row_writer, created| {
             errdefer for (cache_row_writers[0..created]) |*done| done.draft.deinit();
-            cache_row_writer.* = .{ .cache = self, .draft = try .new(self.allocator, self.types) };
+            cache_row_writer.* = .{
+                .cache = self,
+                .draft = try .new(self.allocator, self.types),
+                .offsets = try arena.alloc(ColumnOffsets, self.columns.len),
+            };
             cache_row_writer.draft.narrow_limit = self.narrow_limit;
             row_writer.* = cache_row_writer.rowWriter();
         }
         self.cache_row_writers = cache_row_writers;
     }
 
-    /// Writes the draft at the end of the files, then notes the block.
-    fn writeBlock(self: *CacheWriter, part: usize, draft: *const BlockDraft) !void {
+    /// Takes the place of the block at the end of the files, then writes it
+    /// there: only the first part holds the lock, so the row writers write
+    /// their blocks at the same time.
+    fn writeBlock(
+        self: *CacheWriter,
+        part: usize,
+        draft: *const BlockDraft,
+        offsets: []ColumnOffsets,
+    ) !void {
+        try self.reserveBlock(part, draft, offsets);
+        for (self.columns, draft.columns, offsets) |files, column_draft, column_offsets| {
+            try files.write(self.io, column_draft, column_offsets);
+        }
+    }
+
+    /// Fills `offsets` with the place of each column, then notes the block.
+    fn reserveBlock(
+        self: *CacheWriter,
+        part: usize,
+        draft: *const BlockDraft,
+        offsets: []ColumnOffsets,
+    ) !void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+
         const arena = self.arena.allocator();
         const block_columns = try arena.alloc(meta.BlockColumn, self.columns.len);
-        for (self.columns, draft.columns, block_columns, 0..) |*files, column_draft, *block_column, index| {
-            try files.append(self.io, column_draft);
+        for (
+            self.columns,
+            draft.columns,
+            block_columns,
+            offsets,
+            0..,
+        ) |*files, column_draft, *block_column, *column_offsets, index| {
+            column_offsets.* = files.reserve(column_draft);
             block_column.* = draft.blockColumn(index);
         }
         try self.blocks.append(arena, .{
@@ -284,15 +348,18 @@ pub const CacheWriter = struct {
         try file_writer.flush();
     }
 
+    /// Several row writers can fail at the same time: the message is built
+    /// on the stack, and `push` copies it.
     fn fail(
         self: *CacheWriter,
         err: anyerror,
         diagnostics: *Diagnostics,
     ) TableError {
+        var buffer: [128]u8 = undefined;
         diagnostics.push(.{
             .layer = .infra,
             .kind = err,
-            .message = self.messageOf(err),
+            .message = messageOf(err, &buffer),
             .location = .{
                 .path = if (err == error.FileNotFound) self.source_path else self.path,
             },
@@ -300,7 +367,7 @@ pub const CacheWriter = struct {
         return translate(err);
     }
 
-    fn messageOf(self: *CacheWriter, err: anyerror) []const u8 {
+    fn messageOf(err: anyerror, buffer: []u8) []const u8 {
         return switch (err) {
             error.FileNotFound => "source file not found",
             error.OutOfMemory => "out of memory",
@@ -308,7 +375,7 @@ pub const CacheWriter = struct {
             error.AccessDenied, error.PermissionDenied => "permission denied",
             error.TooManyRows => "too many rows (at most 4294967295)",
             else => std.fmt.bufPrint(
-                &self.message_buffer,
+                buffer,
                 "cannot write cache ({t})",
                 .{err},
             ) catch "cannot write cache",
@@ -321,9 +388,12 @@ fn partBefore(_: void, a: *WrittenBlock, b: *WrittenBlock) bool {
 }
 
 /// One row writer: it fills its own draft, written as a block by `endBlock`.
+/// Each thread has its own, so only `writeBlock` touches what they share.
+/// It starts on its own cache line: its draft changes on every row.
 const CacheRowWriter = struct {
-    cache: *CacheWriter,
+    cache: *CacheWriter align(std.atomic.cache_line),
     draft: BlockDraft,
+    offsets: []ColumnOffsets,
 
     fn rowWriter(self: *CacheRowWriter) RowWriter {
         return .{
@@ -342,7 +412,7 @@ const CacheRowWriter = struct {
     fn endBlock(ptr: *anyopaque, part: usize, diagnostics: *Diagnostics) TableError!void {
         const self: *CacheRowWriter = @ptrCast(@alignCast(ptr));
         std.debug.assert(!self.cache.finished);
-        self.cache.writeBlock(part, &self.draft) catch |err| return self.cache.fail(err, diagnostics);
+        self.cache.writeBlock(part, &self.draft, self.offsets) catch |err| return self.cache.fail(err, diagnostics);
         self.draft.clear();
     }
 };

@@ -449,6 +449,7 @@ fn translate(err: anyerror) TableError {
 
 const testing = std.testing;
 const CacheWriter = @import("writer.zig").CacheWriter;
+const RowWriter = @import("../../../core/table/row_writer.zig").RowWriter;
 const ColumnType = @import("../../../core/table/type/type.zig").ColumnType;
 
 fn importTable(
@@ -613,6 +614,83 @@ test "reads back rows from blocks written out of order, ends unaligned" {
         for (values, 0..) |expected_value, column| {
             try testing.expectEqualDeep(expected_value, table.value(@intCast(row), column));
         }
+    }
+}
+
+/// Writes the parts `first_part`, `first_part + step`, … with its own row writer:
+/// part `p` holds the rows `3p` to `3p + 2`.
+const WritePartsTask = struct {
+    row_writer: RowWriter,
+    first_part: usize,
+    step: usize,
+    parts: usize,
+    diagnostics: Diagnostics = .{},
+    result: TableError!void = {},
+
+    fn run(self: *WritePartsTask) void {
+        self.result = self.writeParts();
+    }
+
+    fn writeParts(self: *WritePartsTask) TableError!void {
+        var part = self.first_part;
+        while (part < self.parts) : (part += self.step) {
+            for (0..3) |index| {
+                const row: i64 = @intCast(part * 3 + index);
+                const city: Value = switch (index) {
+                    0 => .{ .text = "Paris" },
+                    1 => .{ .text = "Lyon" },
+                    else => .empty,
+                };
+                try self.row_writer.row(
+                    .{ .values = &.{ city, .{ .integer = row } } },
+                    &self.diagnostics,
+                );
+            }
+            try self.row_writer.endBlock(part, &self.diagnostics);
+        }
+    }
+};
+
+test "reads back rows written by row writers at the same time" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "sales.csv", .data = "" });
+
+    var writer: CacheWriter = .new(testing.io, testing.allocator, tmp.dir, "sales.tabl", "sales.csv");
+    defer writer.close();
+    var diagnostics: Diagnostics = .{};
+    const table_writer = writer.writer();
+    try table_writer.header(.{ .names = &.{ "city", "row" } }, &.{ .text, .integer }, &diagnostics);
+    const row_writers = try table_writer.rowWriters(4, &diagnostics);
+
+    var tasks: [4]WritePartsTask = undefined;
+    for (&tasks, row_writers, 0..) |*task, row_writer, index| {
+        task.* = .{ .row_writer = row_writer, .first_part = index, .step = tasks.len, .parts = 10 };
+    }
+    var group: std.Io.Group = .init;
+    for (&tasks) |*task| {
+        group.async(testing.io, WritePartsTask.run, .{task});
+    }
+    try group.await(testing.io);
+    for (tasks) |task| {
+        try task.result;
+    }
+    try table_writer.finish(&diagnostics);
+
+    var cache: CacheTable = .new(testing.io, testing.allocator, tmp.dir, "sales.tabl");
+    defer cache.close();
+    const table = cache.table();
+    try testing.expectEqual(30, try table.rowCount(&diagnostics));
+
+    for (0..30) |row| {
+        errdefer std.debug.print("row: {d}\n", .{row});
+        const city: Value = switch (row % 3) {
+            0 => .{ .text = "Paris" },
+            1 => .{ .text = "Lyon" },
+            else => .empty,
+        };
+        try testing.expectEqualDeep(city, table.value(@intCast(row), 0));
+        try testing.expectEqualDeep(Value{ .integer = @intCast(row) }, table.value(@intCast(row), 1));
     }
 }
 

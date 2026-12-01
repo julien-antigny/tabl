@@ -7,13 +7,19 @@ const meta = @import("meta.zig");
 /// Everything starts from zero in each block: the empty bits and the text ends.
 pub const BlockDraft = struct {
     allocator: std.mem.Allocator,
-    columns: []ColumnDraft,
+    /// They change on every row: they start on their own cache line,
+    /// so that two drafts filled by two threads never share one.
+    columns: []align(std.atomic.cache_line) ColumnDraft,
     rows: u32 = 0,
     /// Past this text size, the ends of a column switch to 64 bits.
     narrow_limit: u64 = std.math.maxInt(u32),
 
     pub fn new(allocator: std.mem.Allocator, types: []const Type) !BlockDraft {
-        const columns = try allocator.alloc(ColumnDraft, types.len);
+        const columns = try allocator.alignedAlloc(
+            ColumnDraft,
+            .fromByteUnits(std.atomic.cache_line),
+            types.len,
+        );
         for (columns, types) |*column, column_type| {
             column.* = .{
                 .data = if (widthOf(column_type)) |width|
@@ -36,7 +42,12 @@ pub const BlockDraft = struct {
     pub fn append(self: *BlockDraft, values: []const Value) !void {
         if (self.rows == std.math.maxInt(u32)) return error.TooManyRows;
         for (self.columns, values) |*column, value| {
-            try column.append(self.allocator, self.rows, value, self.narrow_limit);
+            try column.append(
+                self.allocator,
+                self.rows,
+                value,
+                self.narrow_limit,
+            );
         }
         self.rows += 1;
     }
@@ -53,7 +64,10 @@ pub const BlockDraft = struct {
     pub fn blockColumn(self: BlockDraft, index: usize) meta.BlockColumn {
         return switch (self.columns[index].data) {
             .values => .{},
-            .text => |text| .{ .offset_width = text.offset_width, .bytes = text.bytes.items.len },
+            .text => |text| .{
+                .offset_width = text.offset_width,
+                .bytes = text.bytes.items.len,
+            },
         };
     }
 };
@@ -126,14 +140,35 @@ pub const ValuesDraft = struct {
     bytes: std.ArrayList(u8) = .empty,
 
     /// Appends one value of the column type, or `width` zero bytes when empty.
-    fn append(self: *ValuesDraft, allocator: std.mem.Allocator, value: Value) !void {
+    fn append(
+        self: *ValuesDraft,
+        allocator: std.mem.Allocator,
+        value: Value,
+    ) !void {
         const slot = try self.bytes.addManyAsSlice(allocator, self.width);
         switch (value) {
             .empty => @memset(slot, 0),
-            .integer => |integer| std.mem.writeInt(i64, slot[0..8], integer, .little),
-            .decimal => |decimal| std.mem.writeInt(u64, slot[0..8], @bitCast(decimal), .little),
-            .date => |date| std.mem.writeInt(i32, slot[0..4], date, .little),
-            .boolean => |boolean| slot[0] = @intFromBool(boolean),
+            .integer => |integer| std.mem.writeInt(
+                i64,
+                slot[0..8],
+                integer,
+                .little,
+            ),
+            .decimal => |decimal| std.mem.writeInt(
+                u64,
+                slot[0..8],
+                @bitCast(decimal),
+                .little,
+            ),
+            .date => |date| std.mem.writeInt(
+                i32,
+                slot[0..4],
+                date,
+                .little,
+            ),
+            .boolean => |boolean| slot[0] = @intFromBool(
+                boolean,
+            ),
             .text => unreachable,
         }
     }
@@ -146,7 +181,12 @@ pub const TextDraft = struct {
     offset_width: u32 = 32,
 
     /// Appends one text, or nothing for an empty value, then its end position.
-    fn append(self: *TextDraft, allocator: std.mem.Allocator, value: Value, narrow_limit: u64) !void {
+    fn append(
+        self: *TextDraft,
+        allocator: std.mem.Allocator,
+        value: Value,
+        narrow_limit: u64,
+    ) !void {
         const text = switch (value) {
             .empty => "",
             .text => |text| text,
@@ -159,8 +199,18 @@ pub const TextDraft = struct {
             try self.widen(allocator);
         }
         switch (self.offset_width) {
-            32 => std.mem.writeInt(u32, try self.ends.addManyAsArray(allocator, 4), @intCast(end), .little),
-            64 => std.mem.writeInt(u64, try self.ends.addManyAsArray(allocator, 8), end, .little),
+            32 => std.mem.writeInt(
+                u32,
+                try self.ends.addManyAsArray(allocator, 4),
+                @intCast(end),
+                .little,
+            ),
+            64 => std.mem.writeInt(
+                u64,
+                try self.ends.addManyAsArray(allocator, 8),
+                end,
+                .little,
+            ),
             else => unreachable,
         }
     }
