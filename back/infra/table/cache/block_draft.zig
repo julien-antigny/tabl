@@ -7,13 +7,15 @@ const meta = @import("meta.zig");
 /// Everything starts from zero in each block: the empty bits and the text ends.
 pub const BlockDraft = struct {
     allocator: std.mem.Allocator,
-    columns: []ColumnDraft,
+    /// They change on every row: they start on their own cache line,
+    /// so that two drafts filled by two threads never share one.
+    columns: []align(std.atomic.cache_line) ColumnDraft,
     rows: u32 = 0,
     /// Past this text size, the ends of a column switch to 64 bits.
     narrow_limit: u64 = std.math.maxInt(u32),
 
     pub fn new(allocator: std.mem.Allocator, types: []const Type) !BlockDraft {
-        const columns = try allocator.alloc(ColumnDraft, types.len);
+        const columns = try allocator.alignedAlloc(ColumnDraft, .fromByteUnits(std.atomic.cache_line), types.len);
         for (columns, types) |*column, column_type| {
             column.* = .{
                 .data = if (widthOf(column_type)) |width|

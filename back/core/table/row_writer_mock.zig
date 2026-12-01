@@ -7,6 +7,7 @@ const Value = @import("value.zig").Value;
 const MockWriter = @import("writer_mock.zig").MockWriter;
 
 /// Keeps the rows of its current block, then gives the block to its writer.
+/// Several can run at the same time: they share the arena of the writer.
 pub const MockRowWriter = struct {
     writer: *MockWriter,
     rows: std.ArrayList([]const Value) = .empty,
@@ -23,6 +24,8 @@ pub const MockRowWriter = struct {
         std.debug.assert(value.values.len == self.writer.names.len);
 
         try self.writer.failOn(.row, diagnostics);
+        self.writer.mutex.lockUncancelable(std.testing.io);
+        defer self.writer.mutex.unlock(std.testing.io);
         const values = try self.writer.copyValues(value.values);
         try self.rows.append(self.writer.arena.allocator(), values);
     }
@@ -31,6 +34,8 @@ pub const MockRowWriter = struct {
         const self: *MockRowWriter = @ptrCast(@alignCast(ptr));
 
         try self.writer.failOn(.end_block, diagnostics);
+        self.writer.mutex.lockUncancelable(std.testing.io);
+        defer self.writer.mutex.unlock(std.testing.io);
         const rows = try self.rows.toOwnedSlice(self.writer.arena.allocator());
         try self.writer.blocks.append(self.writer.arena.allocator(), .{ .part = part, .rows = rows });
     }
