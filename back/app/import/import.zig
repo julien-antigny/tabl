@@ -31,6 +31,8 @@ pub const ImportOptions = struct {
     /// How many threads infer the types, each on its own part of the rows.
     /// With a sample, a single thread reads it.
     threads: usize = 1,
+    /// About how many bytes of the source make one block of the table.
+    block_size: u64 = 8 * 1024 * 1024,
 };
 
 pub const Import = struct {
@@ -43,7 +45,8 @@ pub const Import = struct {
     }
 
     /// Reads the source twice: once to infer the type of each column,
-    /// then again to write every row with its values converted.
+    /// then again to write every row with its values converted,
+    /// one block for each part of about `block_size` bytes.
     /// `io` runs the threads of the inference: `allocator` must be thread-safe.
     pub fn run(
         self: Import,
@@ -135,18 +138,23 @@ pub const Import = struct {
         const values = try allocator.alloc(Value, types.len);
         defer allocator.free(values);
 
-        const row_reader = (try self.reader.rowReaders(1, diagnostics))[0];
+        const size = try self.reader.size(diagnostics);
+        const count = @max(1, std.math.divCeil(u64, size, self.options.block_size) catch unreachable);
+        const row_readers = try self.reader.rowReaders(@intCast(count), diagnostics);
         const row_writer = (try self.writer.rowWriters(1, diagnostics))[0];
+
         var rows: u64 = 0;
-        while (try row_reader.next(diagnostics)) |row| {
-            for (row.values, types, values, header.names) |value, column_type, *converted, name| {
-                converted.* = convert(value, column_type, self.options.decimal_mark) orelse
-                    return mismatch(rows + 1, name, value.text, column_type, diagnostics);
+        for (row_readers, 0..) |row_reader, part| {
+            while (try row_reader.next(diagnostics)) |row| {
+                for (row.values, types, values, header.names) |value, column_type, *converted, name| {
+                    converted.* = convert(value, column_type, self.options.decimal_mark) orelse
+                        return mismatch(rows + 1, name, value.text, column_type, diagnostics);
+                }
+                try row_writer.row(.{ .values = values }, diagnostics);
+                rows += 1;
             }
-            try row_writer.row(.{ .values = values }, diagnostics);
-            rows += 1;
+            try row_writer.endBlock(part, diagnostics);
         }
-        try row_writer.endBlock(0, diagnostics);
         return rows;
     }
 };
@@ -354,6 +362,34 @@ test "run infers the types on every part" {
     try std.testing.expectEqualDeep(&[_]ColumnType{.decimal}, writer.types);
     try std.testing.expectEqual(3, (try writer.rows()).len);
     try std.testing.expectEqualDeep(&[_]Value{.{ .decimal = 1 }}, (try writer.rows())[0]);
+}
+
+test "run writes one block for each part of block_size bytes" {
+    const rows = [_]Row{
+        .{ .values = &.{.{ .text = "1" }} },
+        .{ .values = &.{.{ .text = "2" }} },
+        .{ .values = &.{.{ .text = "3" }} },
+    };
+    var reader: MockReader = .{
+        .names = &.{"id"},
+        .rows = &rows,
+        .parts = &.{ rows[0..1], rows[1..] },
+        .bytes = 20,
+    };
+    var writer: MockWriter = .new(std.testing.allocator);
+    defer writer.deinit();
+    var diagnostics: Diagnostics = .{};
+
+    const summary = try Import.new(reader.reader(), writer.writer(), .{ .block_size = 10 })
+        .run(std.testing.io, std.testing.allocator, &diagnostics);
+
+    try std.testing.expectEqual(3, summary.rows);
+    try std.testing.expectEqual(2, writer.blocks.items.len);
+    try std.testing.expectEqual(0, writer.blocks.items[0].part);
+    try std.testing.expectEqual(1, writer.blocks.items[0].rows.len);
+    try std.testing.expectEqual(1, writer.blocks.items[1].part);
+    try std.testing.expectEqual(2, writer.blocks.items[1].rows.len);
+    try std.testing.expectEqualDeep(&[_]Value{.{ .integer = 3 }}, (try writer.rows())[2]);
 }
 
 test "run reports the failure of a part" {

@@ -75,6 +75,7 @@ pub const CsvReader = struct {
             .ptr = self,
             .vtable = &.{
                 .header = header,
+                .size = size,
                 .rowReaders = rowReaders,
             },
         };
@@ -84,6 +85,13 @@ pub const CsvReader = struct {
         const self: *CsvReader = @ptrCast(@alignCast(ptr));
         self.loadHeader() catch |err| return self.fail(err, diagnostics);
         return .{ .names = self.names.items };
+    }
+
+    /// The bytes after the header.
+    fn size(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!u64 {
+        const self: *CsvReader = @ptrCast(@alignCast(ptr));
+        self.loadHeader() catch |err| return self.fail(err, diagnostics);
+        return self.bytes.len - self.first_row.position;
     }
 
     fn rowReaders(
@@ -733,6 +741,52 @@ test "rowReaders cuts on whole rows" {
             }
             try std.testing.expectEqual(null, try row_reader.next(&diagnostics));
         }
+    }
+}
+
+test "size counts the bytes after the header" {
+    const Case = struct {
+        name: []const u8,
+        data: []const u8,
+        expected: u64,
+    };
+
+    const cases = [_]Case{
+        .{
+            .name = "ok_rows",
+            .data = "a,b\n1,2\n3,4\n",
+            .expected = 8,
+        },
+        .{
+            .name = "ok_bom_not_counted",
+            .data = "\xEF\xBB\xBFa\n1\n",
+            .expected = 2,
+        },
+        .{
+            .name = "ok_header_only",
+            .data = "a,b\n",
+            .expected = 0,
+        },
+        .{
+            .name = "ok_empty_file",
+            .data = "",
+            .expected = 0,
+        },
+    };
+
+    const io = std.testing.io;
+    for (cases) |case| {
+        errdefer std.debug.print("case: {s}\n", .{case.name});
+
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.writeFile(io, .{ .sub_path = "table.csv", .data = case.data });
+
+        var csv = CsvReader.new(io, std.testing.allocator, tmp.dir, "table.csv");
+        defer csv.close();
+        var diagnostics: Diagnostics = .{};
+
+        try std.testing.expectEqual(case.expected, try csv.reader().size(&diagnostics));
     }
 }
 

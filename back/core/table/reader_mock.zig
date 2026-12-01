@@ -19,13 +19,15 @@ pub const MockReader = struct {
     /// The rows of each row reader when more than one is asked,
     /// whatever the count: together, they should be `rows`.
     parts: []const []const Row = &.{},
+    /// Given by `size`.
+    bytes: u64 = 0,
     mock_row_readers: [max_parts]MockRowReader = undefined,
     row_readers: [max_parts]RowReader = undefined,
 
     pub fn reader(self: *MockReader) Reader {
         return .{
             .ptr = self,
-            .vtable = &.{ .header = header, .rowReaders = rowReaders },
+            .vtable = &.{ .header = header, .size = size, .rowReaders = rowReaders },
         };
     }
 
@@ -33,6 +35,12 @@ pub const MockReader = struct {
         _ = diagnostics;
         const self: *MockReader = @ptrCast(@alignCast(ptr));
         return .{ .names = self.names };
+    }
+
+    fn size(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!u64 {
+        _ = diagnostics;
+        const self: *MockReader = @ptrCast(@alignCast(ptr));
+        return self.bytes;
     }
 
     fn rowReaders(
