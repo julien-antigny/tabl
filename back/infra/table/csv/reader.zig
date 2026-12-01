@@ -730,7 +730,7 @@ test "rowReaders cuts on whole rows" {
             case.expected_parts,
             case.expected_lines,
             csv.csv_row_readers,
-        ) |row_reader, expected_rows, expected_line, csv_row_reader| {
+        ) |row_reader, expected_rows, expected_line, *csv_row_reader| {
             for (expected_rows, 0..) |expected, index| {
                 const row = (try row_reader.next(&diagnostics)).?;
                 try std.testing.expectEqualStrings(expected, row.values[0].text);
