@@ -80,10 +80,18 @@ fn fail(err: TableError, diagnostics: *Diagnostics) PageError {
 
 test "run" {
     const all_rows = [_]Row{
-        .{ .values = &.{ .{ .text = "Alice" }, .{ .text = "Paris" } } },
-        .{ .values = &.{ .{ .text = "Bob" }, .empty } },
-        .{ .values = &.{ .{ .text = "Carol" }, .{ .text = "Nantes" } } },
-        .{ .values = &.{ .{ .text = "Dan" }, .{ .text = "Lille" } } },
+        .{
+            .values = &.{ .{ .text = "Alice" }, .{ .text = "Paris" } },
+        },
+        .{
+            .values = &.{ .{ .text = "Bob" }, .empty },
+        },
+        .{
+            .values = &.{ .{ .text = "Carol" }, .{ .text = "Nantes" } },
+        },
+        .{
+            .values = &.{ .{ .text = "Dan" }, .{ .text = "Lille" } },
+        },
     };
 
     const Case = struct {
@@ -94,20 +102,54 @@ test "run" {
     };
 
     const cases = [_]Case{
-        .{ .name = "ok_middle", .first_row = 1, .limit = 2, .expected = &.{ "Bob", "Carol" } },
-        .{ .name = "ok_cut_at_the_end", .first_row = 3, .limit = 10, .expected = &.{"Dan"} },
-        .{ .name = "ok_after_the_end", .first_row = 4, .limit = 10, .expected = &.{} },
-        .{ .name = "ok_far_after_the_end", .first_row = 1_000_000_000_000, .limit = 10, .expected = &.{} },
-        .{ .name = "ok_no_limit", .first_row = 0, .limit = 0, .expected = &.{} },
+        .{
+            .name = "ok_middle",
+            .first_row = 1,
+            .limit = 2,
+            .expected = &.{ "Bob", "Carol" },
+        },
+        .{
+            .name = "ok_cut_at_the_end",
+            .first_row = 3,
+            .limit = 10,
+            .expected = &.{"Dan"},
+        },
+        .{
+            .name = "ok_after_the_end",
+            .first_row = 4,
+            .limit = 10,
+            .expected = &.{},
+        },
+        .{
+            .name = "ok_far_after_the_end",
+            .first_row = 1_000_000_000_000,
+            .limit = 10,
+            .expected = &.{},
+        },
+        .{
+            .name = "ok_no_limit",
+            .first_row = 0,
+            .limit = 0,
+            .expected = &.{},
+        },
     };
 
     for (cases) |case| {
         errdefer std.debug.print("case: {s}\n", .{case.name});
 
-        var table: MockTable = .{ .names = &.{ "name", "city" }, .rows = &all_rows, .status = .stale };
+        var table: MockTable = .{
+            .names = &.{ "name", "city" },
+            .rows = &all_rows,
+            .status = .stale,
+        };
         var diagnostics: Diagnostics = .{};
 
-        const result = try Page.new(table.table()).run(case.first_row, case.limit, std.testing.allocator, &diagnostics);
+        const result = try Page.new(table.table()).run(
+            case.first_row,
+            case.limit,
+            std.testing.allocator,
+            &diagnostics,
+        );
         defer result.deinit(std.testing.allocator);
 
         try std.testing.expectEqual(4, result.total_rows);
@@ -121,7 +163,11 @@ test "run" {
 }
 
 test "run translates a table failure and stacks its diagnostic" {
-    var table: MockTable = .{ .names = &.{"name"}, .rows = &.{}, .failure = error.Unsupported };
+    var table: MockTable = .{
+        .names = &.{"name"},
+        .rows = &.{},
+        .failure = error.Unsupported,
+    };
     var diagnostics: Diagnostics = .{};
 
     try std.testing.expectError(

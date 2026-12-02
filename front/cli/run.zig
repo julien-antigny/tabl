@@ -3,6 +3,7 @@ const tabl = @import("tabl");
 const ScanCommand = @import("command.zig").ScanCommand;
 const ImportCommand = @import("command.zig").ImportCommand;
 const PageCommand = @import("command.zig").PageCommand;
+const PreviewCommand = @import("command.zig").PreviewCommand;
 
 const Diagnostics = tabl.diagnostic.Diagnostics;
 
@@ -114,6 +115,35 @@ pub fn page(
             result.first_row + result.rows.len - 1,
             result.total_rows,
         });
+    }
+}
+
+pub fn preview(
+    init: std.process.Init,
+    command: PreviewCommand,
+    out: *std.Io.Writer,
+    err_out: *std.Io.Writer,
+    diagnostics: *Diagnostics,
+) !void {
+    _ = err_out;
+    var reader = tabl.CsvReader.new(
+        init.io,
+        init.gpa,
+        std.Io.Dir.cwd(),
+        command.csv_path,
+    );
+    defer reader.close();
+
+    const result = try tabl.Preview.new(reader.reader()).run(
+        command.size,
+        init.gpa,
+        diagnostics,
+    );
+    defer result.deinit();
+
+    try printNames(out, result.names);
+    for (result.rows) |row| {
+        try printValues(out, row.values);
     }
 }
 
