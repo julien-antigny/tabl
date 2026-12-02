@@ -23,6 +23,26 @@ pub fn build(b: *std.Build) void {
 
     b.installArtifact(exe);
 
+    const gui_step = b.step("gui", "Build the graphical interface");
+    if (b.lazyDependency(
+        "dvui",
+        .{ .target = target, .optimize = optimize, .backend = .sdl3 },
+    )) |dvui_dep| {
+        const gui = b.addExecutable(.{
+            .name = "tabl-gui",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("front/gui/main.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{
+                    .{ .name = "tabl", .module = mod },
+                    .{ .name = "dvui", .module = dvui_dep.module("dvui_sdl3") },
+                },
+            }),
+        });
+        gui_step.dependOn(&b.addInstallArtifact(gui, .{}).step);
+    }
+
     const run_step = b.step("run", "Run the app");
 
     const run_cmd = b.addRunArtifact(exe);
