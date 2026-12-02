@@ -3,7 +3,13 @@
     .version = "0.0.0",
     .fingerprint = 0x9fc36d9631642e9e, // Changing this has security and trust implications.
     .minimum_zig_version = "0.17.1",
-    .dependencies = .{},
+    .dependencies = .{
+        .dvui = .{
+            .url = "git+https://github.com/david-vanderson/dvui?ref=main#1a07b069b2740beeff2c587f613a9684344012f8",
+            .hash = "dvui-0.6.0-dev-AQFJmRPSAwFd3OhXxtAAoiS3SmP-WrpXqKNxHngGC-Kq",
+            .lazy = true,
+        },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",

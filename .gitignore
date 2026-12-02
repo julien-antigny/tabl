@@ -1,5 +1,6 @@
 .zig-cache/
 zig-out/
+zig-pkg/
 *.tabl/
 __pycache__
 bench/data
