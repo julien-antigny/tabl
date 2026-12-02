@@ -6,6 +6,7 @@ pub const Command = union(enum) {
     scan: ScanCommand,
     import: ImportCommand,
     page: PageCommand,
+    preview: PreviewCommand,
 };
 
 pub const ScanCommand = struct {
@@ -22,6 +23,11 @@ pub const PageCommand = struct {
     cache_path: []const u8,
     first_row: u64,
     limit: u32,
+};
+
+pub const PreviewCommand = struct {
+    csv_path: []const u8,
+    size: usize,
 };
 
 pub fn parse(args: []const [:0]const u8) CliError!Command {
@@ -61,6 +67,14 @@ pub fn parse(args: []const [:0]const u8) CliError!Command {
             .cache_path = args[2],
             .first_row = try parseNumber(u64, args[3]),
             .limit = try parseNumber(u32, args[4]),
+        } };
+    }
+
+    if (std.mem.eql(u8, name, "preview")) {
+        if (args.len < 4) return CliError.MissingArguments;
+        return .{ .preview = .{
+            .csv_path = args[2],
+            .size = try parseNumber(usize, args[3]),
         } };
     }
 
@@ -174,6 +188,31 @@ test "parse" {
                     .limit = 20,
                 },
             },
+        },
+        .{
+            .name = "ok_preview",
+            .args = &.{ "tabl", "preview", "sales.csv", "20" },
+            .expected = .{
+                .preview = .{
+                    .csv_path = "sales.csv",
+                    .size = 20,
+                },
+            },
+        },
+        .{
+            .name = "error_preview_without_rows",
+            .args = &.{ "tabl", "preview", "sales.csv" },
+            .expected = CliError.MissingArguments,
+        },
+        .{
+            .name = "error_preview_without_file",
+            .args = &.{ "tabl", "preview" },
+            .expected = CliError.MissingArguments,
+        },
+        .{
+            .name = "error_preview_rows_not_a_number",
+            .args = &.{ "tabl", "preview", "sales.csv", "many" },
+            .expected = CliError.InvalidNumber,
         },
         .{
             .name = "error_no_command",

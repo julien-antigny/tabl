@@ -7,6 +7,7 @@ pub const Scan = @import("app/scan/scan.zig").Scan;
 pub const Import = @import("app/import/import.zig").Import;
 pub const ImportOptions = @import("app/import/import.zig").ImportOptions;
 pub const Page = @import("app/page/page.zig").Page;
+pub const Preview = @import("app/preview/preview.zig").Preview;
 pub const CsvReader = @import("infra/table/csv/reader.zig").CsvReader;
 pub const CacheWriter = @import("infra/table/cache/writer.zig").CacheWriter;
 pub const CacheTable = @import("infra/table/cache/table.zig").CacheTable;
