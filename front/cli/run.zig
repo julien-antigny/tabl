@@ -122,10 +122,8 @@ pub fn preview(
     init: std.process.Init,
     command: PreviewCommand,
     out: *std.Io.Writer,
-    err_out: *std.Io.Writer,
     diagnostics: *Diagnostics,
 ) !void {
-    _ = err_out;
     var reader = tabl.CsvReader.new(
         init.io,
         init.gpa,
@@ -175,10 +173,16 @@ fn printValues(out: *std.Io.Writer, values: []const tabl.Value) !void {
 fn printDate(out: *std.Io.Writer, date: tabl.CalendarDate) !void {
     if (std.math.cast(u16, date.year)) |year| {
         if (year >= 1 and year <= 9999) {
-            return out.print("{d:0>4}-{d:0>2}-{d:0>2}", .{ year, date.month, date.day });
+            return out.print(
+                "{d:0>4}-{d:0>2}-{d:0>2}",
+                .{ year, date.month, date.day },
+            );
         }
     }
-    try out.print("{d}-{d:0>2}-{d:0>2}", .{ date.year, date.month, date.day });
+    try out.print(
+        "{d}-{d:0>2}-{d:0>2}",
+        .{ date.year, date.month, date.day },
+    );
 }
 
 test "printValues" {
