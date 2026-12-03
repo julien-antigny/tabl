@@ -42,7 +42,7 @@ pub fn main(init: std.process.Init) !void {
         .scan => |scan| run.scan(init, scan, out, &diagnostics),
         .import => |import| run.import(init, import, out, &diagnostics),
         .page => |page| run.page(init, page, out, err_out, &diagnostics),
-        .preview => |preview| run.preview(init, preview, out, err_out, &diagnostics),
+        .preview => |preview| run.preview(init, preview, out, &diagnostics),
     };
 
     result catch |err| {
