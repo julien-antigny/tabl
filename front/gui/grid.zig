@@ -3,8 +3,6 @@ const dvui = @import("dvui");
 const tabl = @import("tabl");
 const style = @import("style.zig");
 
-/// `version` change à chaque nouveau fichier : dvui voit alors une nouvelle
-/// grille, sans les largeurs ni le défilement de l'ancienne.
 pub fn draw(result: tabl.PreviewResult, version: usize) void {
     const cell_opts = style.cellOptions();
 

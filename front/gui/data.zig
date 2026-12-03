@@ -2,16 +2,10 @@ const std = @import("std");
 
 const tabl = @import("tabl");
 
-/// Les données affichées par la GUI : vide à la création, rempli par `load`.
 pub const Data = struct {
     result: ?tabl.PreviewResult = null,
-    /// Augmente à chaque chargement réussi : la grille s'en sert pour
-    /// repartir d'un état neuf (largeurs, défilement) avec un nouveau fichier.
     version: usize = 0,
 
-    /// Lit les premières lignes du fichier, à la place des données déjà chargées.
-    /// En cas d'échec, les données précédentes sont gardées et `diagnostics`
-    /// explique pourquoi.
     pub fn load(
         self: *Data,
         io: std.Io,

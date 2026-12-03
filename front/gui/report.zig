@@ -4,7 +4,6 @@ const tabl = @import("tabl");
 
 const ErrorDiagnostic = tabl.diagnostic.ErrorDiagnostic;
 
-/// Le message d'un diagnostic et de ses causes, une par ligne.
 pub fn message(
     allocator: std.mem.Allocator,
     diagnostic: *const ErrorDiagnostic,
@@ -16,7 +15,10 @@ pub fn message(
     return out.written();
 }
 
-fn write(writer: *std.Io.Writer, diagnostic: *const ErrorDiagnostic) std.Io.Writer.Error!void {
+fn write(
+    writer: *std.Io.Writer,
+    diagnostic: *const ErrorDiagnostic,
+) std.Io.Writer.Error!void {
     try writeLine(writer, "", diagnostic);
 
     var current: ?*const ErrorDiagnostic = diagnostic.cause;
