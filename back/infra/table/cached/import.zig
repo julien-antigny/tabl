@@ -375,7 +375,7 @@ fn mismatch(
         .{ row, name, text, std.meta.activeTag(column_type) },
     ) catch "a value is not of the type inferred from the sample";
     diagnostics.push(.{
-        .layer = .app,
+        .layer = .infra,
         .kind = error.TypeMismatch,
         .message = message,
     });
@@ -384,7 +384,7 @@ fn mismatch(
 
 fn fail(err: ImportError, diagnostics: *Diagnostics) ImportError {
     diagnostics.push(.{
-        .layer = .app,
+        .layer = .infra,
         .kind = err,
         .message = "cannot import the table",
         .cause = diagnostics.last(),
@@ -549,7 +549,7 @@ test "run stops on a value that does not fit the sample" {
     try std.testing.expectEqual(0, (try writer.rows()).len);
     try std.testing.expectEqual(2, diagnostics.size);
     const cause = diagnostics.last().?.cause.?;
-    try std.testing.expectEqual(.app, cause.layer);
+    try std.testing.expectEqual(.infra, cause.layer);
     try std.testing.expectEqualStrings(
         "row 2, column \"age\": \"N/A\" is not of type integer, inferred from the sample",
         cause.message,
@@ -641,7 +641,7 @@ test "run reports the failure of a part" {
     try std.testing.expectEqual(0, (try writer.rows()).len);
     try std.testing.expectEqual(2, diagnostics.size);
     const latest = diagnostics.last().?;
-    try std.testing.expectEqual(.app, latest.layer);
+    try std.testing.expectEqual(.infra, latest.layer);
     try std.testing.expectEqualStrings("mock failure", latest.cause.?.message);
 }
 
@@ -725,7 +725,7 @@ test "run stops on a failure and does not finish" {
         try std.testing.expectEqual(case.written_rows, (try writer.rows()).len);
         try std.testing.expectEqual(2, diagnostics.size);
         const latest = diagnostics.last().?;
-        try std.testing.expectEqual(.app, latest.layer);
+        try std.testing.expectEqual(.infra, latest.layer);
         try std.testing.expectEqual(.infra, latest.cause.?.layer);
     }
 }
