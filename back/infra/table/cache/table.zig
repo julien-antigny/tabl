@@ -118,6 +118,7 @@ pub const CacheTable = struct {
         return .{
             .ptr = self,
             .vtable = &.{
+                .prepare = prepare,
                 .header = header,
                 .rowCount = rowCount,
                 .value = value,
@@ -126,15 +127,21 @@ pub const CacheTable = struct {
         };
     }
 
-    fn header(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Header {
+    /// Maps the files of the cache and checks them against its meta.
+    fn prepare(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!void {
         const self: *CacheTable = @ptrCast(@alignCast(ptr));
         self.open() catch |err| return self.fail(err, diagnostics);
+    }
+
+    fn header(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Header {
+        const self: *CacheTable = @ptrCast(@alignCast(ptr));
+        try prepare(self, diagnostics);
         return .{ .names = self.names };
     }
 
     fn rowCount(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!u32 {
         const self: *CacheTable = @ptrCast(@alignCast(ptr));
-        self.open() catch |err| return self.fail(err, diagnostics);
+        try prepare(self, diagnostics);
         return self.parsed.?.value.rows;
     }
 
@@ -154,7 +161,7 @@ pub const CacheTable = struct {
 
     fn freshness(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Freshness {
         const self: *CacheTable = @ptrCast(@alignCast(ptr));
-        self.open() catch |err| return self.fail(err, diagnostics);
+        try prepare(self, diagnostics);
         return self.compareWithSource() catch |err| self.fail(err, diagnostics);
     }
 

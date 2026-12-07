@@ -15,16 +15,19 @@ pub const Freshness = enum {
 
 /// A table already imported, where any cell can be read directly.
 ///
-/// The table is opened on the first call to `header`, `rowCount` or
-/// `freshness`: that call may fail, and later ones return the same answer.
-///
 /// The table does not own its lifecycle: whoever created the adapter
 /// behind it opens and closes the underlying resources.
+///
+/// `prepare` makes the table ready to be read: see its documentation.
 pub const Table = struct {
     ptr: *anyopaque,
     vtable: *const VTable,
 
     pub const VTable = struct {
+        prepare: *const fn (
+            ptr: *anyopaque,
+            diagnostics: *Diagnostics,
+        ) TableError!void,
         header: *const fn (
             ptr: *anyopaque,
             diagnostics: *Diagnostics,
@@ -44,6 +47,18 @@ pub const Table = struct {
         ) TableError!Freshness,
     };
 
+    /// Makes the table ready to be read. This is where the slow work happens
+    /// (mapping files, importing a source) and where most errors come from:
+    /// calling it first decides when, and on which thread, that work is done.
+    ///
+    /// A table not prepared yet is prepared by the first call to `header`,
+    /// `rowCount` or `freshness`. Either way, the first answer, success or
+    /// error, is kept for the next calls.
+    /// On error, at least one entry is pushed onto `diagnostics`.
+    pub fn prepare(self: Table, diagnostics: *Diagnostics) TableError!void {
+        return self.vtable.prepare(self.ptr, diagnostics);
+    }
+
     /// Returns the column names, in order.
     ///
     /// The names stay valid as long as the table exists.
@@ -62,7 +77,8 @@ pub const Table = struct {
     /// Returns the value of one cell: `.empty` when the cell has no value.
     /// A text stays valid as long as the table exists.
     ///
-    /// `header` or `rowCount` must have succeeded before: `value` cannot fail.
+    /// `prepare`, `header` or `rowCount` must have succeeded before:
+    /// `value` cannot fail.
     /// `row` must be below `rowCount()` and `column` below the number of
     /// names in the header: any other call is a programming error.
     pub fn value(self: Table, row: u32, column: usize) Value {
