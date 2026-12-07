@@ -4,7 +4,7 @@ Read tabular data without friction.
 
 Open a large CSV file and get to the data right away: no import wizard, no waiting, no spreadsheet freezing on millions of rows.
 
-> Early stage: a command line to explore CSV files and a cache, and an experimental graphical interface.
+> Early stage: a command line to explore CSV files, and an experimental graphical interface.
 
 ## Build
 
@@ -28,10 +28,12 @@ Lille     41     …
 $ tabl scan sales.csv
 1200000 rows, 8 columns
 
-$ tabl page sales.tabl 40 20
+$ tabl page sales.csv 40 20
 city    age    …
 rows 40 to 59 of 1200000
 ```
+
+`page` imports the file into a cache the first time, then reads from it until the file changes. Caches are kept in `$XDG_CACHE_HOME/tabl/caches`, or `~/.cache/tabl/caches` by default.
 
 ## Supported files
 

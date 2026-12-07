@@ -5,6 +5,7 @@ const Value = @import("../../core/table/value.zig").Value;
 const table_port = @import("../../core/table/table.zig");
 const Table = table_port.Table;
 const Freshness = table_port.Freshness;
+const Preparation = table_port.Preparation;
 const MockTable = @import("../../core/table/table_mock.zig").MockTable;
 const TableError = @import("../../core/table/errors.zig").TableError;
 const PageError = @import("errors.zig").PageError;
@@ -16,6 +17,8 @@ pub const Result = struct {
     first_row: u64,
     total_rows: u32,
     freshness: Freshness,
+    /// Whether the table had to be prepared from its source (a cold read).
+    preparation: Preparation,
 
     pub fn deinit(self: Result, allocator: std.mem.Allocator) void {
         allocator.free(self.cells);
@@ -37,6 +40,7 @@ pub const Page = struct {
         allocator: std.mem.Allocator,
         diagnostics: *Diagnostics,
     ) PageError!Result {
+        const preparation = self.table.prepare(diagnostics) catch |err| return fail(err, diagnostics);
         const header = self.table.header(diagnostics) catch |err| return fail(err, diagnostics);
         const total_rows = self.table.rowCount(diagnostics) catch |err| return fail(err, diagnostics);
         const freshness = self.table.freshness(diagnostics) catch |err| return fail(err, diagnostics);
@@ -64,6 +68,7 @@ pub const Page = struct {
             .first_row = first_row,
             .total_rows = total_rows,
             .freshness = freshness,
+            .preparation = preparation,
         };
     }
 };
@@ -141,6 +146,7 @@ test "run" {
             .names = &.{ "name", "city" },
             .rows = &all_rows,
             .status = .stale,
+            .preparation = .prepared,
         };
         var diagnostics: Diagnostics = .{};
 
@@ -154,6 +160,7 @@ test "run" {
 
         try std.testing.expectEqual(4, result.total_rows);
         try std.testing.expectEqual(.stale, result.freshness);
+        try std.testing.expectEqual(.prepared, result.preparation);
         try std.testing.expectEqual(2, result.names.len);
         try std.testing.expectEqual(case.expected.len, result.rows.len);
         for (case.expected, result.rows) |name, row| {

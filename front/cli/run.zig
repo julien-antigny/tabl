@@ -34,33 +34,29 @@ pub fn page(
     err_out: *std.Io.Writer,
     diagnostics: *Diagnostics,
 ) !void {
-    var cache = tabl.CacheTable.new(
+    var caches = try openCaches(init);
+    defer caches.close(init.io);
+
+    var cached = tabl.CachedTable.new(
         init.io,
         init.gpa,
+        caches,
         std.Io.Dir.cwd(),
-        command.cache_path,
+        command.csv_path,
+        .{ .threads = std.Thread.getCpuCount() catch 1 },
     );
-    defer cache.close();
-    try cache.table().prepare(diagnostics);
+    defer cached.close();
 
-    const result = try tabl.Page.new(cache.table()).run(
+    // Imports the file on the first call, or after it has changed.
+    const start: std.Io.Timestamp = .now(init.io, .awake);
+    const result = try tabl.Page.new(cached.table()).run(
         command.first_row,
         command.limit,
         init.gpa,
         diagnostics,
     );
     defer result.deinit(init.gpa);
-
-    switch (result.freshness) {
-        .fresh => {},
-        .stale => try err_out.writeAll(
-            "warning: the source file has changed since the import\n\n",
-        ),
-        .source_missing => try err_out.writeAll(
-            "note: the source file no longer exists, the data comes from the cache only\n\n",
-        ),
-    }
-    try err_out.flush();
+    const duration = start.untilNow(init.io, .awake);
 
     try printNames(out, result.names);
     for (result.rows) |row| {
@@ -79,6 +75,37 @@ pub fn page(
             result.total_rows,
         });
     }
+
+    try err_out.writeAll(switch (result.preparation) {
+        .prepared => "cold read: imported into the cache in ",
+        .ready => "warm read: from the cache in ",
+    });
+    try printDuration(err_out, duration);
+    try err_out.writeAll("\n");
+}
+
+/// Milliseconds below a second, seconds with three decimals above.
+fn printDuration(out: *std.Io.Writer, duration: std.Io.Duration) !void {
+    const ms: u64 = @intCast(@max(0, duration.toMilliseconds()));
+    if (ms < std.time.ms_per_s) {
+        try out.print("{d} ms", .{ms});
+    } else {
+        try out.print("{d}.{d:0>3} s", .{ ms / std.time.ms_per_s, ms % std.time.ms_per_s });
+    }
+}
+
+/// Opens the folder of the caches, created if needed:
+/// `$XDG_CACHE_HOME/tabl/caches`, or `~/.cache/tabl/caches` by default.
+fn openCaches(init: std.process.Init) !std.Io.Dir {
+    const arena = init.arena.allocator();
+    const path = if (init.environ_map.get("XDG_CACHE_HOME")) |root|
+        try std.fs.path.join(arena, &.{ root, "tabl", "caches" })
+    else if (init.environ_map.get("HOME")) |home|
+        try std.fs.path.join(arena, &.{ home, ".cache", "tabl", "caches" })
+    else
+        return error.CacheFolderUnknown;
+
+    return std.Io.Dir.cwd().createDirPathOpen(init.io, path, .{});
 }
 
 pub fn preview(

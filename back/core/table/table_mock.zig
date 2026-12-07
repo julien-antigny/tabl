@@ -5,6 +5,7 @@ const Row = @import("row.zig").Row;
 const table_port = @import("table.zig");
 const Table = table_port.Table;
 const Freshness = table_port.Freshness;
+const Preparation = table_port.Preparation;
 const TableError = @import("errors.zig").TableError;
 const Value = @import("value.zig").Value;
 
@@ -12,6 +13,7 @@ pub const MockTable = struct {
     names: []const []const u8,
     rows: []const Row,
     status: Freshness = .fresh,
+    preparation: Preparation = .ready,
     failure: ?TableError = null,
     opened: bool = false,
 
@@ -28,9 +30,10 @@ pub const MockTable = struct {
         };
     }
 
-    fn prepare(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!void {
+    fn prepare(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Preparation {
         const self: *MockTable = @ptrCast(@alignCast(ptr));
-        return self.open(diagnostics);
+        try self.open(diagnostics);
+        return self.preparation;
     }
 
     fn header(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Header {

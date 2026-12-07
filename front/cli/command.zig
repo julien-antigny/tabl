@@ -13,7 +13,7 @@ pub const ScanCommand = struct {
 };
 
 pub const PageCommand = struct {
-    cache_path: []const u8,
+    csv_path: []const u8,
     first_row: u64,
     limit: u32,
 };
@@ -35,7 +35,7 @@ pub fn parse(args: []const [:0]const u8) CliError!Command {
     if (std.mem.eql(u8, name, "page")) {
         if (args.len < 5) return CliError.MissingArguments;
         return .{ .page = .{
-            .cache_path = args[2],
+            .csv_path = args[2],
             .first_row = try parseNumber(u64, args[3]),
             .limit = try parseNumber(u32, args[4]),
         } };
@@ -81,10 +81,10 @@ test "parse" {
         },
         .{
             .name = "ok_page",
-            .args = &.{ "tabl", "page", "sales.tabl", "40", "20" },
+            .args = &.{ "tabl", "page", "sales.csv", "40", "20" },
             .expected = .{
                 .page = .{
-                    .cache_path = "sales.tabl",
+                    .csv_path = "sales.csv",
                     .first_row = 40,
                     .limit = 20,
                 },
@@ -127,12 +127,12 @@ test "parse" {
         },
         .{
             .name = "error_page_not_a_number",
-            .args = &.{ "tabl", "page", "sales.tabl", "abc", "20" },
+            .args = &.{ "tabl", "page", "sales.csv", "abc", "20" },
             .expected = CliError.InvalidNumber,
         },
         .{
             .name = "error_page_negative",
-            .args = &.{ "tabl", "page", "sales.tabl", "0", "-5" },
+            .args = &.{ "tabl", "page", "sales.csv", "0", "-5" },
             .expected = CliError.InvalidNumber,
         },
     };
