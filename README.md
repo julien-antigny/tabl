@@ -28,9 +28,6 @@ Lille     41     …
 $ tabl scan sales.csv
 1200000 rows, 8 columns
 
-$ tabl import sales.csv sales.tabl
-1200000 rows, 8 columns imported into sales.tabl
-
 $ tabl page sales.tabl 40 20
 city    age    …
 rows 40 to 59 of 1200000

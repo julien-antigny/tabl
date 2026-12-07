@@ -19,12 +19,18 @@ pub const MockTable = struct {
         return .{
             .ptr = self,
             .vtable = &.{
+                .prepare = prepare,
                 .header = header,
                 .rowCount = rowCount,
                 .value = value,
                 .freshness = freshness,
             },
         };
+    }
+
+    fn prepare(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!void {
+        const self: *MockTable = @ptrCast(@alignCast(ptr));
+        return self.open(diagnostics);
     }
 
     fn header(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Header {

@@ -1,7 +1,6 @@
 const std = @import("std");
 const tabl = @import("tabl");
 const ScanCommand = @import("command.zig").ScanCommand;
-const ImportCommand = @import("command.zig").ImportCommand;
 const PageCommand = @import("command.zig").PageCommand;
 const PreviewCommand = @import("command.zig").PreviewCommand;
 
@@ -28,43 +27,6 @@ pub fn scan(
     );
 }
 
-pub fn import(
-    init: std.process.Init,
-    command: ImportCommand,
-    out: *std.Io.Writer,
-    diagnostics: *Diagnostics,
-) !void {
-    var csv = tabl.CsvReader.new(
-        init.io,
-        init.gpa,
-        std.Io.Dir.cwd(),
-        command.csv_path,
-    );
-    defer csv.close();
-    var cache = tabl.CacheWriter.new(
-        init.io,
-        init.gpa,
-        std.Io.Dir.cwd(),
-        command.cache_path,
-        command.csv_path,
-    );
-    defer cache.close();
-
-    var options = command.options;
-    options.threads = std.Thread.getCpuCount() catch 1;
-
-    const summary = try tabl.Import.new(
-        csv.reader(),
-        cache.writer(),
-        options,
-    ).run(init.io, init.gpa, diagnostics);
-    try out.print("{d} rows, {d} columns imported into {s}\n", .{
-        summary.rows,
-        summary.columns,
-        command.cache_path,
-    });
-}
-
 pub fn page(
     init: std.process.Init,
     command: PageCommand,
@@ -79,6 +41,7 @@ pub fn page(
         command.cache_path,
     );
     defer cache.close();
+    try cache.table().prepare(diagnostics);
 
     const result = try tabl.Page.new(cache.table()).run(
         command.first_row,

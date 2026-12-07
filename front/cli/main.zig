@@ -10,9 +10,6 @@ const usage =
     \\
     \\commands:
     \\  scan <file.csv>                       count the rows and columns of a CSV file
-    \\  import <file.csv> <cache>             import a CSV file into a cache
-    \\    --decimal-comma                     decimals are written with a comma (1,5)
-    \\    --sample <rows>                     infer the types from the first rows only
     \\  page <cache> <first row> <row count>  print rows from a cache
     \\  preview <file.csv> <rows>              print the first rows of a file
     \\
@@ -40,7 +37,6 @@ pub fn main(init: std.process.Init) !void {
     var diagnostics: tabl.diagnostic.Diagnostics = .{};
     const result = switch (current) {
         .scan => |scan| run.scan(init, scan, out, &diagnostics),
-        .import => |import| run.import(init, import, out, &diagnostics),
         .page => |page| run.page(init, page, out, err_out, &diagnostics),
         .preview => |preview| run.preview(init, preview, out, &diagnostics),
     };
