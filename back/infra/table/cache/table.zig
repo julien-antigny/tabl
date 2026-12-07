@@ -486,6 +486,7 @@ fn importTable(
         dir,
         "sales.tabl",
         "sales.csv",
+        .{ .decimal_mark = .point },
     );
     defer cache.close();
 
@@ -600,7 +601,14 @@ test "reads back rows from blocks written out of order, ends unaligned" {
     defer tmp.cleanup();
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "sales.csv", .data = "" });
 
-    var writer: CacheWriter = .new(testing.io, testing.allocator, tmp.dir, "sales.tabl", "sales.csv");
+    var writer: CacheWriter = .new(
+        testing.io,
+        testing.allocator,
+        tmp.dir,
+        "sales.tabl",
+        "sales.csv",
+        .{ .decimal_mark = .point },
+    );
     defer writer.close();
     writer.narrow_limit = 6;
     var diagnostics: Diagnostics = .{};
@@ -673,7 +681,14 @@ test "reads back rows written by row writers at the same time" {
     defer tmp.cleanup();
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "sales.csv", .data = "" });
 
-    var writer: CacheWriter = .new(testing.io, testing.allocator, tmp.dir, "sales.tabl", "sales.csv");
+    var writer: CacheWriter = .new(
+        testing.io,
+        testing.allocator,
+        tmp.dir,
+        "sales.tabl",
+        "sales.csv",
+        .{ .decimal_mark = .point },
+    );
     defer writer.close();
     var diagnostics: Diagnostics = .{};
     const table_writer = writer.writer();

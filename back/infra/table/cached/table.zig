@@ -10,6 +10,7 @@ const Value = @import("../../../core/table/value.zig").Value;
 const CsvReader = @import("../csv/reader.zig").CsvReader;
 const CacheTable = @import("../cache/table.zig").CacheTable;
 const CacheWriter = @import("../cache/writer.zig").CacheWriter;
+const CacheOptions = @import("../cache/meta.zig").Options;
 const CacheRegister = @import("../cache/register.zig").CacheRegister;
 const CacheId = @import("../cache/register.zig").CacheID;
 const Import = @import("import.zig").Import;
@@ -181,6 +182,14 @@ pub const CachedTable = struct {
         return state == .fresh;
     }
 
+    /// The import options that the cache records.
+    fn cacheOptions(self: *const CachedTable) CacheOptions {
+        return .{
+            .decimal_mark = self.options.decimal_mark,
+            .sample_rows = self.options.sample_rows,
+        };
+    }
+
     fn import(
         self: *CachedTable,
         real_path: []const u8,
@@ -202,6 +211,7 @@ pub const CachedTable = struct {
             self.caches,
             &self.id,
             real_path,
+            self.cacheOptions(),
         );
         defer writer.close();
 
