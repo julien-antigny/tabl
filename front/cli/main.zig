@@ -38,7 +38,7 @@ pub fn main(init: std.process.Init) !void {
     const result = switch (current) {
         .scan => |scan| run.scan(init, scan, out, &diagnostics),
         .page => |page| run.page(init, page, out, err_out, &diagnostics),
-        .preview => |preview| run.preview(init, preview, out, &diagnostics),
+        .preview => |preview| run.preview(init, preview, out, err_out, &diagnostics),
     };
 
     result catch |err| {
@@ -60,6 +60,7 @@ test {
     _ = command;
     _ = report;
     _ = run;
+    _ = @import("grid.zig");
 }
 
 test "usage names the program" {
