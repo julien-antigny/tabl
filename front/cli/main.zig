@@ -9,9 +9,9 @@ const usage =
     \\usage: tabl <command> [arguments]
     \\
     \\commands:
-    \\  scan <file.csv>                       count the rows and columns of a CSV file
-    \\  page <cache> <first row> <row count>  print rows from a cache
-    \\  preview <file.csv> <rows>              print the first rows of a file
+    \\  scan <file.csv>                          count the rows and columns of a CSV file
+    \\  page <file.csv> <first row> <row count>  print rows of a file, from its cache
+    \\  preview <file.csv> <rows>                print the first rows of a file
     \\
 ;
 

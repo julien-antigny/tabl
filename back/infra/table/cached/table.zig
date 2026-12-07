@@ -4,6 +4,7 @@ const Header = @import("../../../core/table/header.zig").Header;
 const table_port = @import("../../../core/table/table.zig");
 const Table = table_port.Table;
 const Freshness = table_port.Freshness;
+const Preparation = table_port.Preparation;
 const TableError = @import("../../../core/table/errors.zig").TableError;
 const Value = @import("../../../core/table/value.zig").Value;
 const CsvReader = @import("../csv/reader.zig").CsvReader;
@@ -27,6 +28,9 @@ pub const CachedTable = struct {
     /// so the table must not move once opened.
     inner: ?CacheTable = null,
     opened: bool = false,
+    /// `.prepared` when the source had to be imported, `.ready` when its
+    /// cache was reused.
+    preparation: Preparation = .ready,
     open_error: ?TableError = null,
 
     pub fn new(
@@ -74,9 +78,10 @@ pub const CachedTable = struct {
 
     /// Opens the cache of the source if it is up to date, otherwise imports
     /// the source into a new cache first: this may take long.
-    fn prepare(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!void {
+    fn prepare(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Preparation {
         const self: *CachedTable = @ptrCast(@alignCast(ptr));
-        return self.open(diagnostics);
+        try self.open(diagnostics);
+        return self.preparation;
     }
 
     fn header(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Header {
@@ -161,9 +166,10 @@ pub const CachedTable = struct {
             diagnostics,
         );
         try self.import(real_path, diagnostics);
+        self.preparation = .prepared;
 
         // Prepare it now, so that `value` can be read right after `prepare`.
-        try self.inner.?.table().prepare(diagnostics);
+        _ = try self.inner.?.table().prepare(diagnostics);
     }
 
     /// Whether the cache exists, is complete and matches the source.
@@ -354,7 +360,7 @@ test "prepare lets the values be read right after an import" {
     defer cached.close();
     var diagnostics: Diagnostics = .{};
 
-    try cached.table().prepare(&diagnostics);
+    _ = try cached.table().prepare(&diagnostics);
     try testing.expectEqualStrings("Paris", cached.table().value(0, 1).text);
 }
 
@@ -376,6 +382,23 @@ test "load imports the source when there is no cache" {
     try testing.expectEqual(.fresh, try imported.freshness(&diagnostics));
     try testing.expect(try fixture.existsInCache("meta.json"));
     try testing.expectEqual(0, diagnostics.size);
+}
+
+test "prepare tells a cold read from a warm one" {
+    var fixture: Fixture = try .init();
+    defer fixture.deinit();
+    try fixture.writeSource(Fixture.rows);
+    var diagnostics: Diagnostics = .{};
+
+    var cold = fixture.table(Fixture.source, .{});
+    defer cold.close();
+    try testing.expectEqual(.prepared, try cold.table().prepare(&diagnostics));
+    // The first answer is kept.
+    try testing.expectEqual(.prepared, try cold.table().prepare(&diagnostics));
+
+    var warm = fixture.table(Fixture.source, .{});
+    defer warm.close();
+    try testing.expectEqual(.ready, try warm.table().prepare(&diagnostics));
 }
 
 test "load reuses the cache of the same source" {

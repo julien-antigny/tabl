@@ -13,6 +13,14 @@ pub const Freshness = enum {
     source_missing,
 };
 
+/// What `prepare` had to do to make a table readable.
+pub const Preparation = enum {
+    /// The table was ready already: nothing was done (a warm read).
+    ready,
+    /// The table had to be prepared from its source first (a cold read).
+    prepared,
+};
+
 /// A table already imported, where any cell can be read directly.
 ///
 /// The table does not own its lifecycle: whoever created the adapter
@@ -27,7 +35,7 @@ pub const Table = struct {
         prepare: *const fn (
             ptr: *anyopaque,
             diagnostics: *Diagnostics,
-        ) TableError!void,
+        ) TableError!Preparation,
         header: *const fn (
             ptr: *anyopaque,
             diagnostics: *Diagnostics,
@@ -51,11 +59,14 @@ pub const Table = struct {
     /// (mapping files, importing a source) and where most errors come from:
     /// calling it first decides when, and on which thread, that work is done.
     ///
+    /// Returns whether something had to be done: `.prepared` for a cold read,
+    /// `.ready` for a warm one.
+    ///
     /// A table not prepared yet is prepared by the first call to `header`,
     /// `rowCount` or `freshness`. Either way, the first answer, success or
     /// error, is kept for the next calls.
     /// On error, at least one entry is pushed onto `diagnostics`.
-    pub fn prepare(self: Table, diagnostics: *Diagnostics) TableError!void {
+    pub fn prepare(self: Table, diagnostics: *Diagnostics) TableError!Preparation {
         return self.vtable.prepare(self.ptr, diagnostics);
     }
 

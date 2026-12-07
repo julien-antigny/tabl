@@ -4,6 +4,7 @@ const Header = @import("../../../core/table/header.zig").Header;
 const table_port = @import("../../../core/table/table.zig");
 const Table = table_port.Table;
 const Freshness = table_port.Freshness;
+const Preparation = table_port.Preparation;
 const TableError = @import("../../../core/table/errors.zig").TableError;
 const Value = @import("../../../core/table/value.zig").Value;
 const CacheError = @import("errors.zig").CacheError;
@@ -128,20 +129,22 @@ pub const CacheTable = struct {
     }
 
     /// Maps the files of the cache and checks them against its meta.
-    fn prepare(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!void {
+    /// The cache is already built: there is nothing to prepare from a source.
+    fn prepare(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Preparation {
         const self: *CacheTable = @ptrCast(@alignCast(ptr));
         self.open() catch |err| return self.fail(err, diagnostics);
+        return .ready;
     }
 
     fn header(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Header {
         const self: *CacheTable = @ptrCast(@alignCast(ptr));
-        try prepare(self, diagnostics);
+        _ = try prepare(self, diagnostics);
         return .{ .names = self.names };
     }
 
     fn rowCount(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!u32 {
         const self: *CacheTable = @ptrCast(@alignCast(ptr));
-        try prepare(self, diagnostics);
+        _ = try prepare(self, diagnostics);
         return self.parsed.?.value.rows;
     }
 
@@ -151,7 +154,14 @@ pub const CacheTable = struct {
         std.debug.assert(column < self.names.len);
         std.debug.assert(row < self.parsed.?.value.rows);
 
-        const block = self.blocks[std.sort.partitionPoint(Block, self.blocks, row, startsAtOrBefore) - 1];
+        const block = self.blocks[
+            std.sort.partitionPoint(
+                Block,
+                self.blocks,
+                row,
+                startsAtOrBefore,
+            ) - 1
+        ];
         return block.columns[column].value(row - block.first_row);
     }
 
@@ -161,7 +171,7 @@ pub const CacheTable = struct {
 
     fn freshness(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Freshness {
         const self: *CacheTable = @ptrCast(@alignCast(ptr));
-        try prepare(self, diagnostics);
+        _ = try prepare(self, diagnostics);
         return self.compareWithSource() catch |err| self.fail(err, diagnostics);
     }
 

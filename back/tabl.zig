@@ -9,7 +9,6 @@ pub const Page = @import("app/page/page.zig").Page;
 pub const Preview = @import("app/preview/preview.zig").Preview;
 pub const PreviewResult = @import("app/preview/preview.zig").Result;
 pub const CsvReader = @import("infra/table/csv/reader.zig").CsvReader;
-pub const CacheTable = @import("infra/table/cache/table.zig").CacheTable;
 pub const CachedTable = @import("infra/table/cached/table.zig").CachedTable;
 
 test {
