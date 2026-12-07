@@ -1,5 +1,7 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const tabl = @import("tabl");
+const grid = @import("grid.zig");
 const ScanCommand = @import("command.zig").ScanCommand;
 const PageCommand = @import("command.zig").PageCommand;
 const PreviewCommand = @import("command.zig").PreviewCommand;
@@ -58,27 +60,26 @@ pub fn page(
     defer result.deinit(init.gpa);
     const duration = start.untilNow(init.io, .awake);
 
-    try printNames(out, result.names);
-    for (result.rows) |row| {
-        try printValues(out, row.values);
-    }
+    const hidden = try printRows(init, out, result.names, result.rows, result.first_row);
 
     if (result.rows.len == 0) {
         try err_out.print(
-            "no rows (the table has {d} rows)\n",
+            "no rows (the table has {d} rows)",
             .{result.total_rows},
         );
     } else {
-        try err_out.print("rows {d} to {d} of {d}\n", .{
+        try err_out.print("rows {d} to {d} of {d}", .{
             result.first_row,
             result.first_row + result.rows.len - 1,
             result.total_rows,
         });
     }
+    try err_out.print(" · {d} columns", .{result.names.len});
+    if (hidden > 0) try err_out.print(" ({d} hidden)", .{hidden});
 
     try err_out.writeAll(switch (result.preparation) {
-        .prepared => "cold read: imported into the cache in ",
-        .ready => "warm read: from the cache in ",
+        .prepared => " · cold read: imported into the cache in ",
+        .ready => " · warm read: from the cache in ",
     });
     try printDuration(err_out, duration);
     try err_out.writeAll("\n");
@@ -129,10 +130,46 @@ pub fn preview(
     );
     defer result.deinit();
 
-    try printNames(out, result.names);
-    for (result.rows) |row| {
+    _ = try printRows(init, out, result.names, result.rows, 0);
+}
+
+/// Draws a grid in a terminal. Elsewhere, as in a pipe or a file,
+/// writes tab-separated values, whole, for other programs to read.
+/// Returns the number of columns left out of the grid.
+fn printRows(
+    init: std.process.Init,
+    out: *std.Io.Writer,
+    names: []const []const u8,
+    rows: []const tabl.Row,
+    first_row: u64,
+) !usize {
+    const stdout: std.Io.File = .stdout();
+    if (try stdout.isTty(init.io)) {
+        const width = terminalWidth(init.io, stdout) orelse 80;
+        return grid.print(out, init.gpa, names, rows, first_row, width);
+    }
+
+    try printNames(out, names);
+    for (rows) |row| {
         try printValues(out, row.values);
     }
+    return 0;
+}
+
+/// The number of characters on a line of the terminal,
+/// or null when it cannot be known.
+fn terminalWidth(io: std.Io, terminal: std.Io.File) ?usize {
+    if (builtin.os.tag == .windows) return null;
+
+    var size: std.posix.winsize = .{ .row = 0, .col = 0, .xpixel = 0, .ypixel = 0 };
+    const result = io.operate(.{ .device_io_control = .{
+        .file = terminal,
+        .code = std.posix.T.IOCGWINSZ,
+        .arg = &size,
+    } }) catch return null;
+
+    if (result.device_io_control < 0 or size.col == 0) return null;
+    return size.col;
 }
 
 fn printNames(out: *std.Io.Writer, names: []const []const u8) !void {
@@ -146,33 +183,9 @@ fn printNames(out: *std.Io.Writer, names: []const []const u8) !void {
 fn printValues(out: *std.Io.Writer, values: []const tabl.Value) !void {
     for (values, 0..) |value, index| {
         if (index > 0) try out.writeByte('\t');
-        switch (value) {
-            .empty => {},
-            .text => |text| try out.writeAll(text),
-            .integer => |integer| try out.print("{d}", .{integer}),
-            .decimal => |decimal| try out.print("{d}", .{decimal}),
-            .boolean => |boolean| try out.print("{}", .{boolean}),
-            .date => |days| try printDate(out, tabl.CalendarDate.fromDays(days)),
-        }
+        try grid.writeValue(out, value);
     }
     try out.writeByte('\n');
-}
-
-/// Prints a date as YYYY-MM-DD. A year before 1 or after 9999, only found
-/// in a damaged cache, is printed as is.
-fn printDate(out: *std.Io.Writer, date: tabl.CalendarDate) !void {
-    if (std.math.cast(u16, date.year)) |year| {
-        if (year >= 1 and year <= 9999) {
-            return out.print(
-                "{d:0>4}-{d:0>2}-{d:0>2}",
-                .{ year, date.month, date.day },
-            );
-        }
-    }
-    try out.print(
-        "{d}-{d:0>2}-{d:0>2}",
-        .{ date.year, date.month, date.day },
-    );
 }
 
 test "printValues" {

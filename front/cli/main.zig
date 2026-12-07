@@ -60,6 +60,7 @@ test {
     _ = command;
     _ = report;
     _ = run;
+    _ = @import("grid.zig");
 }
 
 test "usage names the program" {
