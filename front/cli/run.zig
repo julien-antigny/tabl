@@ -60,7 +60,7 @@ pub fn page(
     defer result.deinit(init.gpa);
     const duration = start.untilNow(init.io, .awake);
 
-    const drawn = try printRows(init, out, result.names, result.rows, result.first_row);
+    const hidden = try printRows(init, out, result.names, result.rows, result.first_row);
 
     if (result.rows.len == 0) {
         try err_out.print(
@@ -74,7 +74,8 @@ pub fn page(
             result.total_rows,
         });
     }
-    try printColumns(err_out, result.names.len, drawn);
+    try err_out.print(" · {d} columns", .{result.names.len});
+    if (hidden > 0) try err_out.print(" ({d} hidden)", .{hidden});
 
     try err_out.writeAll(switch (result.preparation) {
         .prepared => " · cold read: imported into the cache in ",
@@ -112,7 +113,6 @@ pub fn preview(
     init: std.process.Init,
     command: PreviewCommand,
     out: *std.Io.Writer,
-    err_out: *std.Io.Writer,
     diagnostics: *Diagnostics,
 ) !void {
     var reader = tabl.CsvReader.new(
@@ -130,23 +130,19 @@ pub fn preview(
     );
     defer result.deinit();
 
-    const drawn = try printRows(init, out, result.names, result.rows, 0);
-    if (drawn.hidden_columns > 0) {
-        try err_out.print("{d} rows", .{result.rows.len});
-        try printColumns(err_out, result.names.len, drawn);
-        try err_out.writeAll("\n");
-    }
+    _ = try printRows(init, out, result.names, result.rows, 0);
 }
 
 /// Draws a grid in a terminal. Elsewhere, as in a pipe or a file,
 /// writes tab-separated values, whole, for other programs to read.
+/// Returns the number of columns left out of the grid.
 fn printRows(
     init: std.process.Init,
     out: *std.Io.Writer,
     names: []const []const u8,
     rows: []const tabl.Row,
     first_row: u64,
-) !grid.Drawn {
+) !usize {
     const stdout: std.Io.File = .stdout();
     if (try stdout.isTty(init.io)) {
         const width = terminalWidth(init.io, stdout) orelse 80;
@@ -157,15 +153,7 @@ fn printRows(
     for (rows) |row| {
         try printValues(out, row.values);
     }
-    return .{ .hidden_columns = 0 };
-}
-
-/// ` · 21 columns (15 hidden)`, the hidden part only when some are.
-fn printColumns(out: *std.Io.Writer, columns: usize, drawn: grid.Drawn) !void {
-    try out.print(" · {d} columns", .{columns});
-    if (drawn.hidden_columns > 0) {
-        try out.print(" ({d} hidden)", .{drawn.hidden_columns});
-    }
+    return 0;
 }
 
 /// The number of characters on a line of the terminal,

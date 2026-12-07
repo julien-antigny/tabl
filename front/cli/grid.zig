@@ -8,13 +8,8 @@ const Row = tabl.Row;
 /// push every other column out of the screen.
 pub const max_width = 30;
 
-/// What the grid could not draw, for the summary under it.
-pub const Drawn = struct {
-    hidden_columns: usize,
-};
-
 /// Draws the names and the rows, numbered from `first_row`,
-/// within `terminal_width` characters.
+/// within `terminal_width` characters. Returns the number of hidden columns.
 pub fn print(
     out: *std.Io.Writer,
     allocator: std.mem.Allocator,
@@ -22,7 +17,7 @@ pub fn print(
     rows: []const Row,
     first_row: u64,
     terminal_width: usize,
-) !Drawn {
+) !usize {
     const layout = try Layout.new(
         allocator,
         names,
@@ -30,7 +25,7 @@ pub fn print(
         first_row,
         terminal_width,
     );
-    defer layout.deinit(allocator);
+    defer allocator.free(layout.widths);
 
     try layout.drawLine(out, "┌", "┬", "┐");
     try layout.drawNames(out, names);
@@ -40,7 +35,7 @@ pub fn print(
     }
     try layout.drawLine(out, "└", "┴", "┘");
 
-    return .{ .hidden_columns = names.len - layout.columnCount() };
+    return layout.hidden();
 }
 
 /// Writes a value as plain text. An empty value writes nothing.
@@ -77,14 +72,15 @@ fn writeDate(
 
 const Alignment = enum { left, right };
 
-/// Which columns are drawn, and how wide.
+/// Which columns are drawn, and how wide: the first `head` ones and the
+/// last `tail` ones, with a `…` column between them if some are hidden.
 const Layout = struct {
     /// The width of each column of the table, drawn or not.
     widths: []usize,
-    /// The columns drawn, in order; null is the `…` column.
-    slots: []?usize,
     /// The width of the row numbers.
     number_width: usize,
+    head: usize,
+    tail: usize,
 
     fn new(
         allocator: std.mem.Allocator,
@@ -94,9 +90,8 @@ const Layout = struct {
         terminal_width: usize,
     ) !Layout {
         const widths = try allocator.alloc(usize, names.len);
-        errdefer allocator.free(widths);
 
-        var buffer: [cell_buffer_len]u8 = undefined;
+        var buffer: [64]u8 = undefined;
         for (widths, names, 0..) |*width, name, column| {
             width.* = textWidth(name);
             for (rows) |row| {
@@ -142,36 +137,32 @@ const Layout = struct {
             head = 1;
         }
 
-        const hidden = columns - head - tail;
-        const slots = try allocator.alloc(
-            ?usize,
-            head + tail + @intFromBool(hidden > 0),
-        );
-        for (slots[0..head], 0..) |*slot, column| slot.* = column;
-        if (hidden > 0) slots[head] = null;
-        for (slots[slots.len - tail ..], columns - tail..) |*slot, column| slot.* = column;
-
         return .{
             .widths = widths,
-            .slots = slots,
             .number_width = number_width,
+            .head = head,
+            .tail = tail,
         };
     }
 
-    fn deinit(self: Layout, allocator: std.mem.Allocator) void {
-        allocator.free(self.slots);
-        allocator.free(self.widths);
+    fn hidden(self: Layout) usize {
+        return self.widths.len - self.head - self.tail;
     }
 
-    /// The number of columns of the table drawn, without the `…` column.
-    fn columnCount(self: Layout) usize {
-        var count: usize = 0;
-        for (self.slots) |slot| count += @intFromBool(slot != null);
-        return count;
+    /// The number of columns drawn, the `…` one included.
+    fn slotCount(self: Layout) usize {
+        return self.head + self.tail + @intFromBool(self.hidden() > 0);
     }
 
-    fn slotWidth(self: Layout, slot: ?usize) usize {
-        return if (slot) |column| self.widths[column] else 1;
+    /// The column drawn at `index`, or null for the `…` column.
+    fn slot(self: Layout, index: usize) ?usize {
+        if (index < self.head) return index;
+        if (self.hidden() > 0 and index == self.head) return null;
+        return self.widths.len - (self.slotCount() - index);
+    }
+
+    fn slotWidth(self: Layout, index: usize) usize {
+        return if (self.slot(index)) |column| self.widths[column] else 1;
     }
 
     fn drawLine(
@@ -183,9 +174,9 @@ const Layout = struct {
     ) !void {
         try out.writeAll(left);
         try out.splatBytesAll("─", self.number_width + 2);
-        for (self.slots) |slot| {
+        for (0..self.slotCount()) |index| {
             try out.writeAll(middle);
-            try out.splatBytesAll("─", self.slotWidth(slot) + 2);
+            try out.splatBytesAll("─", self.slotWidth(index) + 2);
         }
         try out.writeAll(right);
         try out.writeByte('\n');
@@ -198,16 +189,16 @@ const Layout = struct {
     ) !void {
         try out.writeAll("│ ");
         try writeCell(out, "#", self.number_width, .right);
-        for (self.slots) |slot| {
+        for (0..self.slotCount()) |index| {
             try out.writeAll(" │ ");
-            const name = if (slot) |column| names[column] else "…";
-            try writeCell(out, name, self.slotWidth(slot), .left);
+            const name = if (self.slot(index)) |column| names[column] else "…";
+            try writeCell(out, name, self.slotWidth(index), .left);
         }
         try out.writeAll(" │\n");
     }
 
     fn drawRow(self: Layout, out: *std.Io.Writer, row: Row, number: u64) !void {
-        var buffer: [cell_buffer_len]u8 = undefined;
+        var buffer: [64]u8 = undefined;
 
         try out.writeAll("│ ");
         try writeCell(
@@ -216,9 +207,9 @@ const Layout = struct {
             self.number_width,
             .right,
         );
-        for (self.slots) |slot| {
+        for (0..self.slotCount()) |index| {
             try out.writeAll(" │ ");
-            if (slot) |column| {
+            if (self.slot(index)) |column| {
                 const value = row.values[column];
                 try writeCell(
                     out,
@@ -234,19 +225,15 @@ const Layout = struct {
     }
 };
 
-/// Enough for any value but a text, which is not copied: a longer
-/// number is cut by the grid anyway.
-const cell_buffer_len = 64;
-
 /// The text of a value in a cell. An empty value is drawn `·`, so it is
-/// not taken for a text of spaces.
-fn cellText(value: Value, buffer: *[cell_buffer_len]u8) []const u8 {
+/// not taken for a text of spaces. Only a text is not copied in `buffer`:
+/// a longer number is cut, as it is wider than a cell anyway.
+fn cellText(value: Value, buffer: []u8) []const u8 {
     switch (value) {
         .empty => return "·",
         .text => |text| return text,
         else => {
             var writer: std.Io.Writer = .fixed(buffer);
-            // A number longer than the buffer is cut, as it is wider than a cell.
             writeValue(&writer, value) catch {};
             return writer.buffered();
         },
@@ -269,66 +256,58 @@ fn writeCell(
     width: usize,
     alignment: Alignment,
 ) !void {
-    var glyphs: Glyphs = .{ .text = text };
-
     const text_width = textWidth(text);
     if (text_width > width) {
-        for (0..width - 1) |_| try out.writeAll(glyphs.next().?);
+        try writeText(out, firstChars(text, width - 1));
         return out.writeAll("…");
     }
 
     const padding = width - text_width;
     if (alignment == .right) try out.splatByteAll(' ', padding);
-    while (glyphs.next()) |glyph| try out.writeAll(glyph);
+    try writeText(out, text);
     if (alignment == .left) try out.splatByteAll(' ', padding);
+}
+
+/// Writes a text, with its control characters replaced:
+/// they would break the frame.
+fn writeText(out: *std.Io.Writer, text: []const u8) !void {
+    for (text) |byte| switch (byte) {
+        '\n' => try out.writeAll("↵"),
+        '\t' => try out.writeAll("→"),
+        0...8, 11...0x1f, 0x7f => try out.writeAll("·"),
+        else => try out.writeByte(byte),
+    };
 }
 
 /// The number of characters of a text, counted up to one more than
 /// `max_width`: enough to know it must be cut, without reading a long text.
+/// Each character takes one column: wide ones, like emoji or CJK,
+/// will shift the frame on their line.
 fn textWidth(text: []const u8) usize {
-    var glyphs: Glyphs = .{ .text = text };
     var width: usize = 0;
-    while (width <= max_width) : (width += 1) {
-        _ = glyphs.next() orelse break;
+    for (text) |byte| {
+        if (!startsChar(byte)) continue;
+        width += 1;
+        if (width > max_width) break;
     }
     return width;
 }
 
-/// Walks a text one character at a time, as drawn in a cell.
-/// Each character takes one column: wide ones, like emoji or CJK,
-/// will shift the frame on their line.
-const Glyphs = struct {
-    text: []const u8,
-    index: usize = 0,
-
-    const replacement = "\u{FFFD}";
-
-    fn next(self: *Glyphs) ?[]const u8 {
-        if (self.index >= self.text.len) return null;
-
-        const rest = self.text[self.index..];
-        const len = std.unicode.utf8ByteSequenceLength(rest[0]) catch return self.skipByte();
-        if (len > rest.len) return self.skipByte();
-        const bytes = rest[0..len];
-        _ = std.unicode.utf8Decode(bytes) catch return self.skipByte();
-        self.index += len;
-
-        // A control character would break the frame.
-        if (len == 1) return switch (bytes[0]) {
-            '\n' => "↵",
-            '\t' => "→",
-            0...8, 11...0x1f, 0x7f => "·",
-            else => bytes,
-        };
-        return bytes;
+/// The first `count` characters of a text.
+fn firstChars(text: []const u8, count: usize) []const u8 {
+    var seen: usize = 0;
+    for (text, 0..) |byte, index| {
+        if (!startsChar(byte)) continue;
+        if (seen == count) return text[0..index];
+        seen += 1;
     }
+    return text;
+}
 
-    /// A byte that is not UTF-8 is drawn as `�`.
-    fn skipByte(self: *Glyphs) []const u8 {
-        self.index += 1;
-        return replacement;
-    }
-};
+/// In UTF-8, every byte but a continuation one (`10xxxxxx`) starts a character.
+fn startsChar(byte: u8) bool {
+    return byte & 0xC0 != 0x80;
+}
 
 fn expectGrid(
     expected: []const u8,
@@ -341,7 +320,7 @@ fn expectGrid(
     var buffer: [2048]u8 = undefined;
     var out: std.Io.Writer = .fixed(&buffer);
 
-    const drawn = try print(
+    const hidden = try print(
         &out,
         std.testing.allocator,
         names,
@@ -351,7 +330,7 @@ fn expectGrid(
     );
 
     try std.testing.expectEqualStrings(expected, out.buffered());
-    try std.testing.expectEqual(hidden_columns, drawn.hidden_columns);
+    try std.testing.expectEqual(hidden_columns, hidden);
 }
 
 test "print draws every column when they fit" {
@@ -431,13 +410,13 @@ test "writeCell pads, aligns and cuts" {
     }
 }
 
-test "writeCell keeps the frame from control characters and bad bytes" {
+test "writeCell keeps the frame from control characters" {
     var buffer: [64]u8 = undefined;
     var out: std.Io.Writer = .fixed(&buffer);
 
-    try writeCell(&out, "a\nb\tc\rd\xffe", 9, .left);
+    try writeCell(&out, "a\nb\tc\rd", 7, .left);
 
-    try std.testing.expectEqualStrings("a↵b→c·d\u{FFFD}e", out.buffered());
+    try std.testing.expectEqualStrings("a↵b→c·d", out.buffered());
 }
 
 test "textWidth stops counting after the maximum width" {
