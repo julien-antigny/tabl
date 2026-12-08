@@ -39,13 +39,17 @@ pub fn page(
     var caches = try openCaches(init);
     defer caches.close(init.io);
 
+    // The number of threads only changes the speed: it is not an option.
+    var options = command.options;
+    options.threads = std.Thread.getCpuCount() catch 1;
+
     var cached = tabl.CachedTable.new(
         init.io,
         init.gpa,
         caches,
         std.Io.Dir.cwd(),
         command.csv_path,
-        .{ .threads = std.Thread.getCpuCount() catch 1 },
+        options,
     );
     defer cached.close();
 

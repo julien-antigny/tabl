@@ -16,6 +16,7 @@ pub const PageCommand = struct {
     csv_path: []const u8,
     first_row: u64,
     limit: u32,
+    options: tabl.ImportOptions = .{},
 };
 
 pub const PreviewCommand = struct {
@@ -38,6 +39,7 @@ pub fn parse(args: []const [:0]const u8) CliError!Command {
             .csv_path = args[2],
             .first_row = try parseNumber(u64, args[3]),
             .limit = try parseNumber(u32, args[4]),
+            .options = try parseImportOptions(args[5..]),
         } };
     }
 
@@ -57,7 +59,28 @@ pub fn messageOf(err: CliError) []const u8 {
         CliError.UnknownCommand => "unknown command",
         CliError.MissingArguments => "missing arguments",
         CliError.InvalidNumber => "invalid number",
+        CliError.UnknownOption => "unknown option",
     };
+}
+
+/// Reads the import options that follow the arguments of a command,
+/// in any order.
+fn parseImportOptions(args: []const [:0]const u8) CliError!tabl.ImportOptions {
+    var options: tabl.ImportOptions = .{};
+    var index: usize = 0;
+    while (index < args.len) : (index += 1) {
+        const option = args[index];
+        if (std.mem.eql(u8, option, "--decimal-comma")) {
+            options.decimal_mark = .comma;
+        } else if (std.mem.eql(u8, option, "--sample")) {
+            index += 1;
+            if (index == args.len) return CliError.MissingArguments;
+            options.sample_rows = try parseNumber(u64, args[index]);
+        } else {
+            return CliError.UnknownOption;
+        }
+    }
+    return options;
 }
 
 fn parseNumber(comptime T: type, text: []const u8) CliError!T {
@@ -89,6 +112,54 @@ test "parse" {
                     .limit = 20,
                 },
             },
+        },
+        .{
+            .name = "ok_page_decimal_comma",
+            .args = &.{ "tabl", "page", "sales.csv", "0", "20", "--decimal-comma" },
+            .expected = .{
+                .page = .{
+                    .csv_path = "sales.csv",
+                    .first_row = 0,
+                    .limit = 20,
+                    .options = .{ .decimal_mark = .comma },
+                },
+            },
+        },
+        .{
+            .name = "ok_page_sample_and_decimal_comma",
+            .args = &.{
+                "tabl",
+                "page",
+                "sales.csv",
+                "0",
+                "20",
+                "--sample",
+                "1000",
+                "--decimal-comma",
+            },
+            .expected = .{
+                .page = .{
+                    .csv_path = "sales.csv",
+                    .first_row = 0,
+                    .limit = 20,
+                    .options = .{ .decimal_mark = .comma, .sample_rows = 1000 },
+                },
+            },
+        },
+        .{
+            .name = "error_page_sample_without_rows",
+            .args = &.{ "tabl", "page", "sales.csv", "0", "20", "--sample" },
+            .expected = CliError.MissingArguments,
+        },
+        .{
+            .name = "error_page_sample_not_a_number",
+            .args = &.{ "tabl", "page", "sales.csv", "0", "20", "--sample", "all" },
+            .expected = CliError.InvalidNumber,
+        },
+        .{
+            .name = "error_page_unknown_option",
+            .args = &.{ "tabl", "page", "sales.csv", "0", "20", "--comma" },
+            .expected = CliError.UnknownOption,
         },
         .{
             .name = "ok_preview",
