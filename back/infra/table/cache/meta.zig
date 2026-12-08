@@ -1,6 +1,8 @@
 const std = @import("std");
 const CacheError = @import("errors.zig").CacheError;
-const Type = @import("../../../core/table/type/type.zig").Type;
+const type_module = @import("../../../core/table/type/type.zig");
+const Type = type_module.Type;
+const DecimalMark = type_module.DecimalMark;
 
 pub const file_name = "meta.json";
 pub const format_name = "tabl-cache";
@@ -10,6 +12,11 @@ pub const Source = struct {
     path: []const u8,
     size: u64,
     modified_ns: i64,
+};
+
+pub const Options = struct {
+    decimal_mark: DecimalMark,
+    sample_rows: ?u64 = null,
 };
 
 pub const Column = struct {
@@ -39,6 +46,7 @@ pub const Meta = struct {
     version: u32,
     rows: u32,
     source: Source,
+    options: Options,
     columns: []const Column,
     blocks: []const Block,
 };
@@ -169,6 +177,7 @@ test "check" {
             .size = 42,
             .modified_ns = 0,
         },
+        .options = .{ .decimal_mark = .point },
         .columns = columns,
         .blocks = &.{
             .{ .first_row = 3, .rows = 2, .columns = &.{ city, .{} } },
@@ -370,6 +379,7 @@ test "parse reads a valid meta" {
         \\  "version": 1,
         \\  "rows": 2,
         \\  "source": { "path": "/data/sales.csv", "size": 42, "modified_ns": -5 },
+        \\  "options": { "decimal_mark": "comma", "sample_rows": 100 },
         \\  "columns": [
         \\    { "name": "city", "type": "text" },
         \\    { "name": "age", "type": "integer" }
@@ -389,6 +399,8 @@ test "parse reads a valid meta" {
     try std.testing.expectEqualStrings("/data/sales.csv", meta.source.path);
     try std.testing.expectEqual(42, meta.source.size);
     try std.testing.expectEqual(-5, meta.source.modified_ns);
+    try std.testing.expectEqual(.comma, meta.options.decimal_mark);
+    try std.testing.expectEqual(100, meta.options.sample_rows);
     try std.testing.expectEqual(2, meta.columns.len);
     try std.testing.expectEqualStrings("age", meta.columns[1].name);
     try std.testing.expectEqual(.integer, meta.columns[1].type);
@@ -449,6 +461,7 @@ test "parse fails" {
             .name = "error_source_without_size",
             .bytes =
             \\{ "format": "tabl-cache", "version": 1, "rows": 0, "columns": [],
+            \\  "options": { "decimal_mark": "point" },
             \\  "source": { "path": "/a.csv", "modified_ns": 0 } }
             ,
             .expected = CacheError.InvalidMeta,
@@ -457,6 +470,7 @@ test "parse fails" {
             .name = "error_size_is_text",
             .bytes =
             \\{ "format": "tabl-cache", "version": 1, "rows": 0, "columns": [],
+            \\  "options": { "decimal_mark": "point" },
             \\  "source": { "path": "/a.csv", "size": "abc", "modified_ns": 0 } }
             ,
             .expected = CacheError.InvalidMeta,
@@ -465,6 +479,7 @@ test "parse fails" {
             .name = "error_columns_not_a_list",
             .bytes =
             \\{ "format": "tabl-cache", "version": 1, "rows": 0, "columns": 3,
+            \\  "options": { "decimal_mark": "point" },
             \\  "source": { "path": "/a.csv", "size": 0, "modified_ns": 0 } }
             ,
             .expected = CacheError.InvalidMeta,
@@ -473,6 +488,7 @@ test "parse fails" {
             .name = "error_missing_blocks",
             .bytes =
             \\{ "format": "tabl-cache", "version": 1, "rows": 0, "columns": [],
+            \\  "options": { "decimal_mark": "point" },
             \\  "source": { "path": "/a.csv", "size": 0, "modified_ns": 0 } }
             ,
             .expected = CacheError.InvalidMeta,
@@ -482,6 +498,7 @@ test "parse fails" {
             .bytes =
             \\{ "format": "tabl-cache", "version": 1, "rows": 0, "blocks": [],
             \\  "columns": [ { "type": "text" } ],
+            \\  "options": { "decimal_mark": "point" },
             \\  "source": { "path": "/a.csv", "size": 0, "modified_ns": 0 } }
             ,
             .expected = CacheError.InvalidMeta,
@@ -491,6 +508,7 @@ test "parse fails" {
             .bytes =
             \\{ "format": "tabl-cache", "version": 1, "rows": 0, "blocks": [],
             \\  "columns": [ { "name": "city", "type": "color" } ],
+            \\  "options": { "decimal_mark": "point" },
             \\  "source": { "path": "/a.csv", "size": 0, "modified_ns": 0 } }
             ,
             .expected = CacheError.InvalidMeta,
@@ -499,6 +517,24 @@ test "parse fails" {
             .name = "error_unknown_field",
             .bytes =
             \\{ "format": "tabl-cache", "version": 1, "rows": 0, "columns": [], "blocks": [], "extra": true,
+            \\  "options": { "decimal_mark": "point" },
+            \\  "source": { "path": "/a.csv", "size": 0, "modified_ns": 0 } }
+            ,
+            .expected = CacheError.InvalidMeta,
+        },
+        .{
+            .name = "error_missing_options",
+            .bytes =
+            \\{ "format": "tabl-cache", "version": 1, "rows": 0, "columns": [], "blocks": [],
+            \\  "source": { "path": "/a.csv", "size": 0, "modified_ns": 0 } }
+            ,
+            .expected = CacheError.InvalidMeta,
+        },
+        .{
+            .name = "error_unknown_decimal_mark",
+            .bytes =
+            \\{ "format": "tabl-cache", "version": 1, "rows": 0, "columns": [], "blocks": [],
+            \\  "options": { "decimal_mark": "dot" },
             \\  "source": { "path": "/a.csv", "size": 0, "modified_ns": 0 } }
             ,
             .expected = CacheError.InvalidMeta,
@@ -507,6 +543,7 @@ test "parse fails" {
             .name = "error_too_many_rows",
             .bytes =
             \\{ "format": "tabl-cache", "version": 1, "rows": 4294967296, "columns": [],
+            \\  "options": { "decimal_mark": "point" },
             \\  "source": { "path": "/a.csv", "size": 0, "modified_ns": 0 } }
             ,
             .expected = CacheError.InvalidMeta,
@@ -517,6 +554,7 @@ test "parse fails" {
             \\{ "format": "tabl-cache", "version": 1, "rows": 1,
             \\  "columns": [ { "name": "city", "type": "text" } ],
             \\  "blocks": [ { "first_row": 0, "rows": 1, "columns": [{ "offset_width": 16, "bytes": 0 }] } ],
+            \\  "options": { "decimal_mark": "point" },
             \\  "source": { "path": "/a.csv", "size": 0, "modified_ns": 0 } }
             ,
             .expected = CacheError.InvalidOffsetWidth,
@@ -542,6 +580,7 @@ test "write then parse gives the same meta" {
             .size = 1234,
             .modified_ns = 1764001234123456789,
         },
+        .options = .{ .decimal_mark = .comma },
         .columns = &.{
             .{ .name = "say \"hi\"", .type = .text },
             .{ .name = "age", .type = .integer },

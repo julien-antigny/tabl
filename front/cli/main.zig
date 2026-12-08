@@ -10,8 +10,13 @@ const usage =
     \\
     \\commands:
     \\  scan <file.csv>                          count the rows and columns of a CSV file
-    \\  page <file.csv> <first row> <row count>  print rows of a file, from its cache
+    \\  page <file.csv> <first row> <row count> [options]
+    \\                                           print rows of a file, from its cache
     \\  preview <file.csv> <rows>                print the first rows of a file
+    \\
+    \\options of page:
+    \\  --decimal-comma   decimals use a comma: 1,5
+    \\  --sample <rows>   infer the types from the first rows only
     \\
 ;
 

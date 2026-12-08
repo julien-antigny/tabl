@@ -17,9 +17,18 @@ const AppendFile = struct {
     file: std.Io.File,
     size: u64 = 0,
 
-    fn create(io: std.Io, dir: std.Io.Dir, index: usize, extension: []const u8) !AppendFile {
+    fn create(
+        io: std.Io,
+        dir: std.Io.Dir,
+        index: usize,
+        extension: []const u8,
+    ) !AppendFile {
         var buffer: [32]u8 = undefined;
-        const name = std.fmt.bufPrint(&buffer, "{d}.{s}", .{ index, extension }) catch unreachable;
+        const name = std.fmt.bufPrint(
+            &buffer,
+            "{d}.{s}",
+            .{ index, extension },
+        ) catch unreachable;
         return .{ .file = try dir.createFile(io, name, .{}) };
     }
 
@@ -57,16 +66,27 @@ const ColumnFiles = struct {
         text: struct { ends: AppendFile, bytes: AppendFile },
     };
 
-    fn create(io: std.Io, dir: std.Io.Dir, index: usize, column_type: Type) !ColumnFiles {
+    fn create(
+        io: std.Io,
+        dir: std.Io.Dir,
+        index: usize,
+        column_type: Type,
+    ) !ColumnFiles {
         const empty: AppendFile = try .create(io, dir, index, "empty");
         errdefer empty.close(io);
         if (column_type != .text) {
-            return .{ .empty = empty, .data = .{ .values = try .create(io, dir, index, "values") } };
+            return .{
+                .empty = empty,
+                .data = .{ .values = try .create(io, dir, index, "values") },
+            };
         }
         const ends: AppendFile = try .create(io, dir, index, "ends");
         errdefer ends.close(io);
         const bytes: AppendFile = try .create(io, dir, index, "bytes");
-        return .{ .empty = empty, .data = .{ .text = .{ .ends = ends, .bytes = bytes } } };
+        return .{
+            .empty = empty,
+            .data = .{ .text = .{ .ends = ends, .bytes = bytes } },
+        };
     }
 
     fn close(self: ColumnFiles, io: std.Io) void {
@@ -97,10 +117,19 @@ const ColumnFiles = struct {
     }
 
     /// Writes one column of a block at the place taken by `reserve`.
-    fn write(self: ColumnFiles, io: std.Io, draft: ColumnDraft, offsets: ColumnOffsets) !void {
+    fn write(
+        self: ColumnFiles,
+        io: std.Io,
+        draft: ColumnDraft,
+        offsets: ColumnOffsets,
+    ) !void {
         try self.empty.write(io, draft.empty.items, offsets.empty);
         switch (self.data) {
-            .values => |values| try values.write(io, draft.data.values.bytes.items, offsets.data),
+            .values => |values| try values.write(
+                io,
+                draft.data.values.bytes.items,
+                offsets.data,
+            ),
             .text => |text| {
                 try text.ends.write(io, draft.data.text.ends.items, offsets.data);
                 try text.bytes.write(io, draft.data.text.bytes.items, offsets.bytes);
@@ -121,6 +150,8 @@ pub const CacheWriter = struct {
     dir: std.Io.Dir,
     path: []const u8,
     source_path: []const u8,
+    /// Written in `meta.json`, to tell a cache imported with other options.
+    options: meta.Options,
     narrow_limit: u64 = std.math.maxInt(u32),
     arena: std.heap.ArenaAllocator,
     cache_dir: ?std.Io.Dir = null,
@@ -143,6 +174,7 @@ pub const CacheWriter = struct {
         dir: std.Io.Dir,
         path: []const u8,
         source_path: []const u8,
+        options: meta.Options,
     ) CacheWriter {
         return .{
             .io = io,
@@ -150,6 +182,7 @@ pub const CacheWriter = struct {
             .dir = dir,
             .path = path,
             .source_path = source_path,
+            .options = options,
             .arena = .init(allocator),
         };
     }
@@ -171,13 +204,18 @@ pub const CacheWriter = struct {
             self.dir,
             self.path,
             self.source_path,
+            self.options,
         );
     }
 
     pub fn writer(self: *CacheWriter) Writer {
         return .{
             .ptr = self,
-            .vtable = &.{ .header = header, .rowWriters = rowWriters, .finish = finish },
+            .vtable = &.{
+                .header = header,
+                .rowWriters = rowWriters,
+                .finish = finish,
+            },
         };
     }
 
@@ -342,6 +380,7 @@ pub const CacheWriter = struct {
             .version = meta.current_version,
             .rows = std.math.cast(u32, rows) orelse return error.TooManyRows,
             .source = self.source,
+            .options = self.options,
             .columns = columns,
             .blocks = blocks,
         }, &file_writer.interface) catch return file_writer.err orelse error.WriteFailed;
@@ -402,17 +441,32 @@ const CacheRowWriter = struct {
         };
     }
 
-    fn row(ptr: *anyopaque, value: Row, diagnostics: *Diagnostics) TableError!void {
+    fn row(
+        ptr: *anyopaque,
+        value: Row,
+        diagnostics: *Diagnostics,
+    ) TableError!void {
         const self: *CacheRowWriter = @ptrCast(@alignCast(ptr));
         std.debug.assert(!self.cache.finished);
         std.debug.assert(value.values.len == self.draft.columns.len);
         self.draft.append(value.values) catch |err| return self.cache.fail(err, diagnostics);
     }
 
-    fn endBlock(ptr: *anyopaque, part: usize, diagnostics: *Diagnostics) TableError!void {
+    fn endBlock(
+        ptr: *anyopaque,
+        part: usize,
+        diagnostics: *Diagnostics,
+    ) TableError!void {
         const self: *CacheRowWriter = @ptrCast(@alignCast(ptr));
         std.debug.assert(!self.cache.finished);
-        self.cache.writeBlock(part, &self.draft, self.offsets) catch |err| return self.cache.fail(err, diagnostics);
+        self.cache.writeBlock(
+            part,
+            &self.draft,
+            self.offsets,
+        ) catch |err| return self.cache.fail(
+            err,
+            diagnostics,
+        );
         self.draft.clear();
     }
 };
@@ -480,6 +534,7 @@ test "writes the files described in FORMAT.md" {
         tmp.dir,
         "sales.tabl",
         "sales.csv",
+        .{ .decimal_mark = .comma, .sample_rows = 100 },
     );
     defer cache.close();
     try writeTable(
@@ -519,6 +574,8 @@ test "writes the files described in FORMAT.md" {
 
     try testing.expectEqual(3, parsed.value.rows);
     try testing.expectEqual(28, parsed.value.source.size);
+    try testing.expectEqual(.comma, parsed.value.options.decimal_mark);
+    try testing.expectEqual(100, parsed.value.options.sample_rows);
     try testing.expect(
         std.mem.endsWith(u8, parsed.value.source.path, "/sales.csv"),
     );
@@ -542,6 +599,7 @@ test "writes every fixed-width type" {
         tmp.dir,
         "sales.tabl",
         "sales.csv",
+        .{ .decimal_mark = .point },
     );
     defer cache.close();
     try writeTable(
@@ -588,6 +646,7 @@ test "writes no meta.json until finish" {
         tmp.dir,
         "sales.tabl",
         "sales.csv",
+        .{ .decimal_mark = .point },
     );
     defer cache.close();
     var diagnostics: Diagnostics = .{};
@@ -614,6 +673,7 @@ test "widens a column past the narrow limit" {
         tmp.dir,
         "sales.tabl",
         "sales.csv",
+        .{ .decimal_mark = .point },
     );
     defer cache.close();
     cache.narrow_limit = 6;
@@ -659,6 +719,7 @@ test "writes a mask spanning several bytes" {
         tmp.dir,
         "sales.tabl",
         "sales.csv",
+        .{ .decimal_mark = .point },
     );
     defer cache.close();
 
@@ -696,6 +757,7 @@ test "writes the blocks one after another and orders them by part" {
         tmp.dir,
         "sales.tabl",
         "sales.csv",
+        .{ .decimal_mark = .point },
     );
     defer cache.close();
     var diagnostics: Diagnostics = .{};
@@ -741,6 +803,7 @@ test "fails when the source is missing" {
         tmp.dir,
         "sales.tabl",
         "missing.csv",
+        .{ .decimal_mark = .point },
     );
     defer cache.close();
     var diagnostics: Diagnostics = .{};
