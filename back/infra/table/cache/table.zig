@@ -165,6 +165,16 @@ pub const CacheTable = struct {
         return block.columns[column].value(row - block.first_row);
     }
 
+    /// The import options the cache was built with, as its meta records them.
+    /// Not part of the port: only the adapter that imports compares them.
+    pub fn options(
+        self: *CacheTable,
+        diagnostics: *Diagnostics,
+    ) TableError!meta.Options {
+        _ = try prepare(self, diagnostics);
+        return self.parsed.?.value.options;
+    }
+
     fn startsAtOrBefore(row: u32, block: Block) bool {
         return block.first_row <= row;
     }
@@ -475,6 +485,16 @@ fn importTable(
     types: []const ColumnType,
     rows: []const []const Value,
 ) !void {
+    try importTableWith(dir, .{ .decimal_mark = .point }, names, types, rows);
+}
+
+fn importTableWith(
+    dir: std.Io.Dir,
+    options: meta.Options,
+    names: []const []const u8,
+    types: []const ColumnType,
+    rows: []const []const Value,
+) !void {
     try dir.writeFile(
         testing.io,
         .{ .sub_path = "sales.csv", .data = "city,age\nParis,31\n" },
@@ -486,7 +506,7 @@ fn importTable(
         dir,
         "sales.tabl",
         "sales.csv",
-        .{ .decimal_mark = .point },
+        options,
     );
     defer cache.close();
 
@@ -531,6 +551,52 @@ test "reads back every value" {
     try testing.expectEqualDeep(Value{ .text = "Lyon" }, table.value(2, 0));
     try testing.expectEqualDeep(Value{ .text = "" }, table.value(2, 1));
     try testing.expectEqual(.fresh, try table.freshness(&diagnostics));
+}
+
+test "options reads the import options of the cache" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try importTableWith(
+        tmp.dir,
+        .{ .decimal_mark = .comma, .sample_rows = 100 },
+        &.{"city"},
+        &.{.text},
+        &.{&.{.{ .text = "Paris" }}},
+    );
+
+    var cache: CacheTable = .new(
+        testing.io,
+        testing.allocator,
+        tmp.dir,
+        "sales.tabl",
+    );
+    defer cache.close();
+    var diagnostics: Diagnostics = .{};
+
+    try testing.expectEqual(
+        meta.Options{ .decimal_mark = .comma, .sample_rows = 100 },
+        try cache.options(&diagnostics),
+    );
+}
+
+test "options fails like the table when the cache cannot be opened" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    var cache: CacheTable = .new(
+        testing.io,
+        testing.allocator,
+        tmp.dir,
+        "missing.tabl",
+    );
+    defer cache.close();
+    var diagnostics: Diagnostics = .{};
+
+    try testing.expectError(
+        error.NotFound,
+        cache.options(&diagnostics),
+    );
+    try testing.expect(diagnostics.last() != null);
 }
 
 test "reads back typed values" {

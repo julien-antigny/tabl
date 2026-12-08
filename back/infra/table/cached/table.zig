@@ -173,13 +173,16 @@ pub const CachedTable = struct {
         _ = try self.inner.?.table().prepare(diagnostics);
     }
 
-    /// Whether the cache exists, is complete and matches the source.
+    /// Whether the cache exists, is complete, matches the source and was
+    /// imported with the same options: other ones would give other values.
     /// A missing or damaged cache is not an error here: it is built again,
     /// so its diagnostics are left out.
     fn isFresh(self: *CachedTable) bool {
         var probe: Diagnostics = .{};
-        const state = self.inner.?.table().freshness(&probe) catch return false;
-        return state == .fresh;
+        const inner = &self.inner.?;
+        const state = inner.table().freshness(&probe) catch return false;
+        const options = inner.options(&probe) catch return false;
+        return state == .fresh and std.meta.eql(options, self.cacheOptions());
     }
 
     /// The import options that the cache records.
@@ -464,6 +467,49 @@ test "isFresh rebuilds the cache when the source has changed" {
 
     try testing.expectEqual(3, try fixture.rowCount(Fixture.source));
     try testing.expect(!try fixture.hasMarker());
+}
+
+test "isFresh rebuilds the cache when the import options have changed" {
+    const Case = struct {
+        name: []const u8,
+        options: ImportOptions,
+    };
+    const cases = [_]Case{
+        .{ .name = "decimal_mark", .options = .{ .decimal_mark = .comma } },
+        .{ .name = "sample_rows", .options = .{ .sample_rows = 1 } },
+    };
+
+    for (cases) |case| {
+        errdefer std.debug.print("case: {s}\n", .{case.name});
+
+        var fixture: Fixture = try .init();
+        defer fixture.deinit();
+        try fixture.writeSource(Fixture.rows);
+        try fixture.importSource();
+        try fixture.putMarker();
+
+        var cached = fixture.table(Fixture.source, case.options);
+        defer cached.close();
+        var diagnostics: Diagnostics = .{};
+
+        try testing.expectEqual(.prepared, try cached.table().prepare(&diagnostics));
+        try testing.expect(!try fixture.hasMarker());
+    }
+}
+
+test "isFresh keeps the cache when only the speed options change" {
+    var fixture: Fixture = try .init();
+    defer fixture.deinit();
+    try fixture.writeSource(Fixture.rows);
+    try fixture.importSource();
+    try fixture.putMarker();
+
+    var cached = fixture.table(Fixture.source, .{ .threads = 4, .block_size = 16 });
+    defer cached.close();
+    var diagnostics: Diagnostics = .{};
+
+    try testing.expectEqual(.ready, try cached.table().prepare(&diagnostics));
+    try testing.expect(try fixture.hasMarker());
 }
 
 test "isFresh rebuilds the cache when it is incomplete" {
