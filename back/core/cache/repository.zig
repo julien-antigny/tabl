@@ -31,6 +31,11 @@ pub const CacheRepository = struct {
             allocator: std.mem.Allocator,
             diagnostics: *Diagnostics,
         ) CacheError![]Cache,
+        delete: *const fn (
+            ptr: *anyopaque,
+            id: []const u8,
+            diagnostics: *Diagnostics,
+        ) CacheError!void,
     };
 
     /// Every cache, in no given order. The list and its texts are
@@ -42,5 +47,16 @@ pub const CacheRepository = struct {
         diagnostics: *Diagnostics,
     ) CacheError![]Cache {
         return self.vtable.list(self.ptr, allocator, diagnostics);
+    }
+
+    /// Deletes the cache named `id`, as `list` gives it, whatever its state.
+    /// An id that names no cache gives NotFound: the user may have mistyped
+    /// it. On error, at least one diagnostic is pushed.
+    pub fn delete(
+        self: CacheRepository,
+        id: []const u8,
+        diagnostics: *Diagnostics,
+    ) CacheError!void {
+        return self.vtable.delete(self.ptr, id, diagnostics);
     }
 };

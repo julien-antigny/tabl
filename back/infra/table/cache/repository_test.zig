@@ -105,6 +105,69 @@ test "deleteCache removes the cache of a source only" {
     try testing.expectEqualStrings("/data/paris.csv", caches[0].source_path.?);
 }
 
+test "delete removes the cache with this id only" {
+    var fixture: Fixture = try .init();
+    defer fixture.deinit();
+    try fixture.writeCache(&getID("/data/lyon.csv"), "/data/lyon.csv", 3);
+    try fixture.writeCache(&getID("/data/paris.csv"), "/data/paris.csv", 5);
+    var diagnostics: Diagnostics = .{};
+
+    try fixture.repository.repository().delete(&getID("/data/lyon.csv"), &diagnostics);
+
+    const caches = try fixture.list();
+    defer Fixture.free(caches);
+    try testing.expectEqual(1, caches.len);
+    try testing.expectEqualStrings("/data/paris.csv", caches[0].source_path.?);
+    try testing.expectEqual(0, diagnostics.size);
+}
+
+test "delete gives NotFound for an id that names no cache" {
+    var fixture: Fixture = try .init();
+    defer fixture.deinit();
+    try fixture.writeCache(&getID("/data/lyon.csv"), "/data/lyon.csv", 3);
+    var diagnostics: Diagnostics = .{};
+
+    try testing.expectError(
+        error.NotFound,
+        fixture.repository.repository().delete(&getID("/data/paris.csv"), &diagnostics),
+    );
+
+    try testing.expectEqual(1, diagnostics.size);
+    const caches = try fixture.list();
+    defer Fixture.free(caches);
+    try testing.expectEqual(1, caches.len);
+}
+
+test "delete refuses an id that is not one, without touching the disk" {
+    var fixture: Fixture = try .init();
+    defer fixture.deinit();
+    // A folder next to the caches, that a path could reach.
+    try fixture.tmp.dir.createDirPath(testing.io, "victim");
+    try fixture.caches.createDirPath(testing.io, "notes");
+
+    const ids = [_][]const u8{
+        "",
+        "..",
+        "../victim",
+        "notes",
+        // The length of an id, but a path.
+        "../victim/aaaaaaaaaaaaaaaaaaaaaa",
+        // The length of an id, but not in hexadecimal.
+        "0123456789abcdef0123456789abcdeg",
+    };
+    for (ids) |id| {
+        var diagnostics: Diagnostics = .{};
+        try testing.expectError(
+            error.NotFound,
+            fixture.repository.repository().delete(id, &diagnostics),
+        );
+        try testing.expectEqual(1, diagnostics.size);
+    }
+
+    try fixture.tmp.dir.access(testing.io, "victim", .{});
+    try fixture.caches.access(testing.io, "notes", .{});
+}
+
 test "list is empty when there is no cache" {
     var fixture: Fixture = try .init();
     defer fixture.deinit();

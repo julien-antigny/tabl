@@ -31,6 +31,7 @@ pub const TablCacheRepository = struct {
             .ptr = self,
             .vtable = &.{
                 .list = list,
+                .delete = delete,
             },
         };
     }
@@ -60,6 +61,23 @@ pub const TablCacheRepository = struct {
                 });
                 return error.Unreadable;
             },
+        };
+    }
+
+    fn delete(
+        ptr: *anyopaque,
+        id: []const u8,
+        diagnostics: *Diagnostics,
+    ) CacheError!void {
+        const self: *TablCacheRepository = @ptrCast(@alignCast(ptr));
+
+        if (!isID(id)) return notFound(diagnostics);
+        self.caches.access(self.io, id, .{}) catch |err| switch (err) {
+            error.FileNotFound => return notFound(diagnostics),
+            else => return undeletable(err, diagnostics),
+        };
+        self.caches.deleteTree(self.io, id) catch |err| {
+            return undeletable(err, diagnostics);
         };
     }
 
@@ -130,6 +148,33 @@ pub const TablCacheRepository = struct {
         };
     }
 };
+
+/// Whether `id` could have been made by `getID`.
+fn isID(id: []const u8) bool {
+    if (id.len != @sizeOf(CacheID)) return false;
+    for (id) |char| {
+        if (!std.ascii.isHex(char)) return false;
+    }
+    return true;
+}
+
+fn notFound(diagnostics: *Diagnostics) CacheError {
+    diagnostics.push(.{
+        .layer = .infra,
+        .kind = error.NotFound,
+        .message = "no cache with this id",
+    });
+    return error.NotFound;
+}
+
+fn undeletable(err: anyerror, diagnostics: *Diagnostics) CacheError {
+    diagnostics.push(.{
+        .layer = .infra,
+        .kind = err,
+        .message = "cannot delete the cache",
+    });
+    return error.Undeletable;
+}
 
 fn free(allocator: std.mem.Allocator, cache: Cache) void {
     allocator.free(cache.id);

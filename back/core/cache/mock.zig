@@ -8,12 +8,16 @@ const CacheError = @import("errors.zig").CacheError;
 pub const MockCacheRepository = struct {
     caches: []const Cache = &.{},
     failure: ?CacheError = null,
+    /// The id given to the last `delete` that succeeded: a test checks
+    /// that the right cache was asked for.
+    deleted: ?[]const u8 = null,
 
     pub fn repository(self: *MockCacheRepository) CacheRepository {
         return .{
             .ptr = self,
             .vtable = &.{
                 .list = list,
+                .delete = delete,
             },
         };
     }
@@ -27,14 +31,7 @@ pub const MockCacheRepository = struct {
         diagnostics: *Diagnostics,
     ) CacheError![]Cache {
         const self: *MockCacheRepository = @ptrCast(@alignCast(ptr));
-        if (self.failure) |failure| {
-            diagnostics.push(.{
-                .layer = .infra,
-                .kind = failure,
-                .message = "mock failure",
-            });
-            return failure;
-        }
+        try self.fail(diagnostics);
 
         const copies = try allocator.alloc(Cache, self.caches.len);
         for (copies, self.caches) |*copy, cache| {
@@ -43,5 +40,38 @@ pub const MockCacheRepository = struct {
             if (cache.source_path) |path| copy.source_path = try allocator.dupe(u8, path);
         }
         return copies;
+    }
+
+    /// Only an id of `caches` can be deleted, like on the disk. The list is
+    /// not changed: `deleted` tells what was asked.
+    fn delete(
+        ptr: *anyopaque,
+        id: []const u8,
+        diagnostics: *Diagnostics,
+    ) CacheError!void {
+        const self: *MockCacheRepository = @ptrCast(@alignCast(ptr));
+        try self.fail(diagnostics);
+
+        for (self.caches) |cache| {
+            if (!std.mem.eql(u8, cache.id, id)) continue;
+            self.deleted = id;
+            return;
+        }
+        diagnostics.push(.{
+            .layer = .infra,
+            .kind = error.NotFound,
+            .message = "mock: no cache with this id",
+        });
+        return error.NotFound;
+    }
+
+    fn fail(self: *MockCacheRepository, diagnostics: *Diagnostics) CacheError!void {
+        const failure = self.failure orelse return;
+        diagnostics.push(.{
+            .layer = .infra,
+            .kind = failure,
+            .message = "mock failure",
+        });
+        return failure;
     }
 };
