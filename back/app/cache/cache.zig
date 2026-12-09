@@ -54,11 +54,11 @@ pub const ListCaches = struct {
     }
 };
 
-/// The same size is ordered by source, so that the list does not change
-/// from one call to the next.
+/// The same size is ordered by id, so that the list does not change from
+/// one call to the next: unlike the source, every cache has one.
 fn biggerFirst(_: void, a: Cache, b: Cache) bool {
     if (a.size_bytes != b.size_bytes) return a.size_bytes > b.size_bytes;
-    return std.mem.lessThan(u8, a.source_path, b.source_path);
+    return std.mem.lessThan(u8, a.id, b.id);
 }
 
 fn fail(err: ListCachesError, diagnostics: *Diagnostics) ListCachesError {
@@ -74,10 +74,34 @@ fn fail(err: ListCachesError, diagnostics: *Diagnostics) ListCachesError {
 test "run sorts the caches from the biggest and sums their sizes" {
     var repository: MockCacheRepository = .{
         .caches = &.{
-            .{ .id = "small", .source_path = "/data/small.csv", .size_bytes = 10, .nb_rows = 1 },
-            .{ .id = "big", .source_path = "/data/big.csv", .size_bytes = 300, .nb_rows = 30 },
-            .{ .id = "b", .source_path = "/data/b.csv", .size_bytes = 50, .nb_rows = 5 },
-            .{ .id = "a", .source_path = "/data/a.csv", .size_bytes = 50, .nb_rows = 5 },
+            .{
+                .id = "small",
+                .state = .corrupted,
+                .source_path = null,
+                .size_bytes = 10,
+                .nb_rows = null,
+            },
+            .{
+                .id = "big",
+                .state = .ok,
+                .source_path = "/data/big.csv",
+                .size_bytes = 300,
+                .nb_rows = 30,
+            },
+            .{
+                .id = "b",
+                .state = .invalid_version,
+                .source_path = null,
+                .size_bytes = 50,
+                .nb_rows = null,
+            },
+            .{
+                .id = "a",
+                .state = .ok,
+                .source_path = "/data/a.csv",
+                .size_bytes = 50,
+                .nb_rows = 5,
+            },
         },
     };
     var diagnostics: Diagnostics = .{};
@@ -90,14 +114,9 @@ test "run sorts the caches from the biggest and sums their sizes" {
 
     try std.testing.expectEqual(410, result.total_bytes);
     try std.testing.expectEqual(4, result.caches.len);
-    const expected = [_][]const u8{
-        "/data/big.csv",
-        "/data/a.csv",
-        "/data/b.csv",
-        "/data/small.csv",
-    };
-    for (expected, result.caches) |path, cache| {
-        try std.testing.expectEqualStrings(path, cache.source_path);
+    const expected = [_][]const u8{ "big", "a", "b", "small" };
+    for (expected, result.caches) |id, cache| {
+        try std.testing.expectEqualStrings(id, cache.id);
     }
 }
 

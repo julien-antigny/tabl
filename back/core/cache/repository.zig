@@ -2,16 +2,21 @@ const std = @import("std");
 const Diagnostics = @import("../diagnostic.zig").Diagnostics;
 const CacheError = @import("errors.zig").CacheError;
 
+/// Whether a cache can be used, so the user knows which ones to delete.
+pub const CacheState = enum {
+    ok,
+    corrupted,
+    invalid_version,
+};
+
 /// What the user sees of a cache: the file it was built from,
 /// and the room it takes on the disk.
 pub const Cache = struct {
-    /// How the repository names the cache: the user finds it with it.
     id: []const u8,
-    /// The absolute path of the source file.
-    source_path: []const u8,
-    /// The size of all the files of the cache.
+    state: CacheState,
+    source_path: ?[]const u8,
     size_bytes: u64,
-    nb_rows: u32,
+    nb_rows: ?u32,
 };
 
 /// The caches kept on the disk, to show them to the user.

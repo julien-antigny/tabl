@@ -76,13 +76,13 @@ pub const TablCacheRepository = struct {
         var entries = self.caches.iterate();
         while (try entries.next(self.io)) |entry| {
             if (entry.kind != .directory) continue;
+            // A cache whose files cannot be read has not even a size to show:
+            // it must not hide the others.
             const cache = self.readCache(
                 allocator,
                 entry.name,
             ) catch |err| switch (err) {
                 error.OutOfMemory => return err,
-                // An import that did not finish, or a damaged meta:
-                // one such cache must not hide the others.
                 else => continue,
             };
             errdefer free(allocator, cache);
@@ -91,7 +91,9 @@ pub const TablCacheRepository = struct {
         return caches.toOwnedSlice(allocator);
     }
 
-    /// The cache in the folder `name`: its name is its id.
+    /// The cache in the folder `name`: its name is its id. A meta that
+    /// cannot be used gives its state rather than an error: the user must
+    /// see the cache to delete it.
     fn readCache(
         self: *TablCacheRepository,
         allocator: std.mem.Allocator,
@@ -99,16 +101,29 @@ pub const TablCacheRepository = struct {
     ) !Cache {
         var dir = try self.caches.openDir(self.io, name, .{ .iterate = true });
         defer dir.close(self.io);
-
-        // The meta is only read here: it is not kept with what is returned.
-        const parsed = try meta.read(self.io, dir, self.allocator);
-        defer parsed.deinit();
         const size = try sizeOf(self.io, dir);
 
         const id = try allocator.dupe(u8, name);
         errdefer allocator.free(id);
+
+        const parsed = meta.read(self.io, dir, self.allocator) catch |err| {
+            return .{
+                .id = id,
+                .state = switch (err) {
+                    error.OutOfMemory => return err,
+                    error.UnsupportedVersion => .invalid_version,
+                    else => .corrupted,
+                },
+                .source_path = null,
+                .size_bytes = size,
+                .nb_rows = null,
+            };
+        };
+        defer parsed.deinit();
+
         return .{
             .id = id,
+            .state = .ok,
             .source_path = try allocator.dupe(u8, parsed.value.source.path),
             .size_bytes = size,
             .nb_rows = parsed.value.rows,
@@ -116,13 +131,11 @@ pub const TablCacheRepository = struct {
     }
 };
 
-/// Frees what `readCache` allocated for one cache.
 fn free(allocator: std.mem.Allocator, cache: Cache) void {
     allocator.free(cache.id);
-    allocator.free(cache.source_path);
+    if (cache.source_path) |path| allocator.free(path);
 }
 
-/// The size of the files of a cache: it has no sub-folder.
 fn sizeOf(io: std.Io, dir: std.Io.Dir) !u64 {
     var total: u64 = 0;
     var entries = dir.iterate();

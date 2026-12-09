@@ -60,12 +60,12 @@ const Fixture = struct {
         try self.caches.writeFile(testing.io, .{ .sub_path = path, .data = data });
     }
 
-    /// The caches, sorted by source: the order of a folder is not fixed.
+    /// The caches, sorted by id: the order of a folder is not fixed.
     /// Free them with `free`.
     fn list(self: *Fixture) ![]Cache {
         var diagnostics: Diagnostics = .{};
         const caches = try self.repository.repository().list(testing.allocator, &diagnostics);
-        std.mem.sort(Cache, caches, {}, sourceBefore);
+        std.mem.sort(Cache, caches, {}, idBefore);
         try testing.expectEqual(0, diagnostics.size);
         return caches;
     }
@@ -73,13 +73,13 @@ const Fixture = struct {
     fn free(caches: []Cache) void {
         for (caches) |cache| {
             testing.allocator.free(cache.id);
-            testing.allocator.free(cache.source_path);
+            if (cache.source_path) |path| testing.allocator.free(path);
         }
         testing.allocator.free(caches);
     }
 
-    fn sourceBefore(_: void, a: Cache, b: Cache) bool {
-        return std.mem.lessThan(u8, a.source_path, b.source_path);
+    fn idBefore(_: void, a: Cache, b: Cache) bool {
+        return std.mem.lessThan(u8, a.id, b.id);
     }
 };
 
@@ -102,7 +102,7 @@ test "deleteCache removes the cache of a source only" {
     const caches = try fixture.list();
     defer Fixture.free(caches);
     try testing.expectEqual(1, caches.len);
-    try testing.expectEqualStrings("/data/paris.csv", caches[0].source_path);
+    try testing.expectEqualStrings("/data/paris.csv", caches[0].source_path.?);
 }
 
 test "list is empty when there is no cache" {
@@ -126,10 +126,12 @@ test "list gives the source and the rows of each cache" {
 
     try testing.expectEqual(2, caches.len);
     try testing.expectEqualStrings("lyon", caches[0].id);
-    try testing.expectEqualStrings("/data/lyon.csv", caches[0].source_path);
+    try testing.expectEqual(.ok, caches[0].state);
+    try testing.expectEqualStrings("/data/lyon.csv", caches[0].source_path.?);
     try testing.expectEqual(3, caches[0].nb_rows);
     try testing.expectEqualStrings("paris", caches[1].id);
-    try testing.expectEqualStrings("/data/paris.csv", caches[1].source_path);
+    try testing.expectEqual(.ok, caches[1].state);
+    try testing.expectEqualStrings("/data/paris.csv", caches[1].source_path.?);
     try testing.expectEqual(5, caches[1].nb_rows);
 }
 
@@ -160,20 +162,42 @@ test "list ignores the files next to the caches" {
     try testing.expectEqual(1, caches.len);
 }
 
-test "list ignores a cache that cannot be read" {
+test "list marks a cache that cannot be read as corrupted" {
     var fixture: Fixture = try .init();
     defer fixture.deinit();
-    try fixture.writeCache("lyon", "/data/lyon.csv", 3);
     // An import that did not finish: files, but no meta.
-    try fixture.caches.createDirPath(testing.io, "unfinished");
-    try fixture.writeIn("unfinished", "0.bytes", "Paris");
+    try fixture.caches.createDirPath(testing.io, "a_unfinished");
+    try fixture.writeIn("a_unfinished", "0.bytes", "Paris");
     // A damaged meta.
-    try fixture.caches.createDirPath(testing.io, "damaged");
-    try fixture.writeIn("damaged", meta.file_name, "{");
+    try fixture.caches.createDirPath(testing.io, "b_damaged");
+    try fixture.writeIn("b_damaged", meta.file_name, "{");
+
+    const caches = try fixture.list();
+    defer Fixture.free(caches);
+
+    try testing.expectEqual(2, caches.len);
+    for (caches) |cache| {
+        try testing.expectEqual(.corrupted, cache.state);
+        try testing.expectEqual(null, cache.source_path);
+        try testing.expectEqual(null, cache.nb_rows);
+        // Its room is what the user gets back by deleting it.
+        try testing.expect(cache.size_bytes > 0);
+    }
+}
+
+test "list marks a cache of another version as invalid_version" {
+    var fixture: Fixture = try .init();
+    defer fixture.deinit();
+    try fixture.caches.createDirPath(testing.io, "lyon");
+    try fixture.writeIn("lyon", meta.file_name,
+        \\{"format": "tabl-cache", "version": 0}
+    );
 
     const caches = try fixture.list();
     defer Fixture.free(caches);
 
     try testing.expectEqual(1, caches.len);
-    try testing.expectEqualStrings("/data/lyon.csv", caches[0].source_path);
+    try testing.expectEqual(.invalid_version, caches[0].state);
+    try testing.expectEqual(null, caches[0].source_path);
+    try testing.expectEqual(null, caches[0].nb_rows);
 }

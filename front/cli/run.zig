@@ -65,7 +65,13 @@ pub fn page(
     defer result.deinit(init.gpa);
     const duration = start.untilNow(init.io, .awake);
 
-    const hidden = try printRows(init, out, result.names, result.rows, result.first_row);
+    const hidden = try printRows(
+        init,
+        out,
+        result.names,
+        result.rows,
+        result.first_row,
+    );
 
     if (result.rows.len == 0) {
         try err_out.print(
@@ -135,24 +141,69 @@ pub fn listCaches(
     );
     defer result.deinit();
 
-    // One row per cache: its id, its source, its size, then its rows.
-    const arena = init.arena.allocator();
-    const rows = try arena.alloc(tabl.Row, result.caches.len);
-    for (rows, result.caches) |*row, cache| {
-        const size = try std.fmt.allocPrint(arena, "{Bi:.1}", .{cache.size_bytes});
-        row.* = .{ .values = try arena.dupe(tabl.Value, &.{
-            .{ .text = cache.id },
-            .{ .text = cache.source_path },
-            .{ .text = size },
-            .{ .integer = cache.nb_rows },
-        }) };
+    // The caches that cannot be used have nothing to show but their room:
+    // they are only counted, by state, below the table.
+    const Tally = struct { count: usize = 0, bytes: u64 = 0 };
+    var tallies: std.EnumArray(tabl.CacheState, Tally) = .initFill(.{});
+    for (result.caches) |cache| {
+        const tally = tallies.getPtr(cache.state);
+        tally.count += 1;
+        tally.bytes += cache.size_bytes;
     }
 
-    _ = try printRows(init, out, &.{ "cache", "source", "size", "rows" }, rows, 0);
-    try err_out.print("{d} caches · {Bi:.1} in total\n", .{
-        result.caches.len,
-        result.total_bytes,
-    });
+    // One row per usable cache: its id, its source, its size, then its rows.
+    const arena = init.arena.allocator();
+    var rows: std.ArrayList([4][]const u8) = .empty;
+    for (result.caches) |cache| {
+        if (cache.state != .ok) continue;
+        try rows.append(arena, .{
+            cache.id,
+            cache.source_path.?,
+            try std.fmt.allocPrint(arena, "{Bi:.1}", .{cache.size_bytes}),
+            try std.fmt.allocPrint(arena, "{d}", .{cache.nb_rows.?}),
+        });
+    }
+
+    if (try std.Io.File.stdout().isTty(init.io)) {
+        // An empty table says nothing: the line below says it better.
+        if (rows.items.len > 0) {
+            try printColumns(
+                out,
+                4,
+                .{ "CACHE", "SOURCE", "SIZE", "ROWS" },
+                .{ false, false, true, true },
+                rows.items,
+            );
+            try out.writeByte('\n');
+        }
+    } else {
+        try printNames(out, &.{ "cache", "source", "size", "rows" });
+        for (rows.items) |row| try printNames(out, &row);
+    }
+
+    if (result.caches.len == 0) {
+        try err_out.writeAll("no cache\n");
+        return;
+    }
+    const ok = tallies.get(.ok);
+    try err_out.print("{d} caches ({Bi:.1})", .{ ok.count, ok.bytes });
+    const unusable = [_]struct { tabl.CacheState, []const u8 }{
+        .{ .corrupted, "corrupted" },
+        .{ .invalid_version, "of another version" },
+    };
+    for (unusable) |entry| {
+        const tally = tallies.get(entry[0]);
+        if (tally.count == 0) continue;
+        try err_out.print(
+            " · {d} {s} ({Bi:.1})",
+            .{ tally.count, entry[1], tally.bytes },
+        );
+    }
+    // With only usable caches, the total would repeat their size.
+    if (ok.count != result.caches.len) {
+        try err_out.print(" · {Bi:.1} in total", .{result.total_bytes});
+    }
+    try err_out.writeByte('\n');
 }
 
 pub fn preview(
@@ -200,6 +251,53 @@ fn printRows(
         try printValues(out, row.values);
     }
     return 0;
+}
+
+/// Columns aligned with spaces, for a terminal: no frame, and nothing is
+/// cut, so that an id can be copied whole.
+fn printColumns(
+    out: *std.Io.Writer,
+    comptime count: usize,
+    names: [count][]const u8,
+    right_aligned: [count]bool,
+    rows: []const [count][]const u8,
+) !void {
+    var widths: [count]usize = undefined;
+    for (&widths, names) |*width, name| width.* = charCount(name);
+    for (rows) |row| {
+        for (&widths, row) |*width, text| width.* = @max(width.*, charCount(text));
+    }
+
+    try printLine(out, count, widths, right_aligned, names);
+    for (rows) |row| try printLine(out, count, widths, right_aligned, row);
+}
+
+fn printLine(
+    out: *std.Io.Writer,
+    comptime count: usize,
+    widths: [count]usize,
+    right_aligned: [count]bool,
+    texts: [count][]const u8,
+) !void {
+    for (texts, widths, right_aligned, 0..) |text, width, right, index| {
+        if (index > 0) try out.writeAll("  ");
+        const padding = width - charCount(text);
+        if (right) try out.splatByteAll(' ', padding);
+        try out.writeAll(text);
+        // No spaces at the end of the line.
+        if (!right and index + 1 < count) try out.splatByteAll(' ', padding);
+    }
+    try out.writeByte('\n');
+}
+
+/// The characters of a UTF-8 text: its bytes, but the ones that continue
+/// a character.
+fn charCount(text: []const u8) usize {
+    var total: usize = 0;
+    for (text) |byte| {
+        if (byte & 0xC0 != 0x80) total += 1;
+    }
+    return total;
 }
 
 /// The number of characters on a line of the terminal,
