@@ -7,6 +7,8 @@ const DecimalMark = type_module.DecimalMark;
 pub const file_name = "meta.json";
 pub const format_name = "tabl-cache";
 pub const current_version: u32 = 1;
+/// A bigger meta is not read: it cannot come from an import.
+pub const max_size = 1024 * 1024;
 
 pub const Source = struct {
     path: []const u8,
@@ -50,6 +52,25 @@ pub const Meta = struct {
     columns: []const Column,
     blocks: []const Block,
 };
+
+pub fn read(
+    io: std.Io,
+    cache_dir: std.Io.Dir,
+    allocator: std.mem.Allocator,
+) !std.json.Parsed(Meta) {
+    const bytes = cache_dir.readFileAlloc(
+        io,
+        file_name,
+        allocator,
+        .limited(max_size),
+    ) catch |err| switch (err) {
+        error.FileNotFound => return CacheError.Incomplete,
+        else => return err,
+    };
+    defer allocator.free(bytes);
+
+    return parse(allocator, bytes);
+}
 
 pub fn parse(
     allocator: std.mem.Allocator,
