@@ -6,6 +6,7 @@ const ScanCommand = @import("command.zig").ScanCommand;
 const PageCommand = @import("command.zig").PageCommand;
 const PreviewCommand = @import("command.zig").PreviewCommand;
 const CacheListCommand = @import("command.zig").CacheListCommand;
+const CacheDeleteCommand = @import("command.zig").CacheDeleteCommand;
 
 const Diagnostics = tabl.diagnostic.Diagnostics;
 
@@ -204,6 +205,20 @@ pub fn listCaches(
         try err_out.print(" · {Bi:.1} in total", .{result.total_bytes});
     }
     try err_out.writeByte('\n');
+}
+
+pub fn deleteCache(
+    init: std.process.Init,
+    command: CacheDeleteCommand,
+    err_out: *std.Io.Writer,
+    diagnostics: *Diagnostics,
+) !void {
+    var folder = try openCaches(init);
+    defer folder.close(init.io);
+
+    var repository = tabl.TablCacheRepository.new(init.io, init.gpa, folder);
+    try tabl.DeleteCache.new(repository.repository()).run(command.id, diagnostics);
+    try err_out.print("deleted {s}\n", .{command.id});
 }
 
 pub fn preview(

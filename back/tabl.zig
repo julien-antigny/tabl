@@ -9,6 +9,7 @@ pub const ImportOptions = @import("infra/table/cached/import.zig").ImportOptions
 pub const Page = @import("app/page/page.zig").Page;
 pub const Preview = @import("app/preview/preview.zig").Preview;
 pub const ListCaches = @import("app/cache/cache.zig").ListCaches;
+pub const DeleteCache = @import("app/cache/delete.zig").DeleteCache;
 pub const CacheState = @import("core/cache/repository.zig").CacheState;
 pub const PreviewResult = @import("app/preview/preview.zig").Result;
 pub const CsvReader = @import("infra/table/csv/reader.zig").CsvReader;

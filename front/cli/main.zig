@@ -14,6 +14,7 @@ const usage =
     \\                                           print rows of a file, from its cache
     \\  preview <file.csv> <rows>                print the first rows of a file
     \\  cache list                               list the caches and the room they take
+    \\  cache delete <id>                        delete a cache, by the id that list shows
     \\
     \\options of page:
     \\  --decimal-comma   decimals use a comma: 1,5
@@ -47,6 +48,7 @@ pub fn main(init: std.process.Init) !void {
         .preview => |preview| run.preview(init, preview, out, &diagnostics),
         .cache => |cache| switch (cache) {
             .list => |list| run.listCaches(init, list, out, err_out, &diagnostics),
+            .delete => |delete| run.deleteCache(init, delete, err_out, &diagnostics),
         },
     };
 

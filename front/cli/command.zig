@@ -27,9 +27,15 @@ pub const PreviewCommand = struct {
 
 pub const CacheCommand = union(enum) {
     list: CacheListCommand,
+    delete: CacheDeleteCommand,
 };
 
 pub const CacheListCommand = struct {};
+
+pub const CacheDeleteCommand = struct {
+    /// As `tabl cache list` shows it.
+    id: []const u8,
+};
 
 pub fn parse(args: []const [:0]const u8) CliError!Command {
     if (args.len < 2) return CliError.MissingArguments;
@@ -63,6 +69,10 @@ pub fn parse(args: []const [:0]const u8) CliError!Command {
         const action = args[2];
         if (std.mem.eql(u8, action, "list")) {
             return .{ .cache = .{ .list = .{} } };
+        }
+        if (std.mem.eql(u8, action, "delete")) {
+            if (args.len < 4) return CliError.MissingArguments;
+            return .{ .cache = .{ .delete = .{ .id = args[3] } } };
         }
         return CliError.UnknownCommand;
     }
@@ -206,6 +216,25 @@ test "parse" {
             .name = "ok_cache_list",
             .args = &.{ "tabl", "cache", "list" },
             .expected = .{ .cache = .{ .list = .{} } },
+        },
+        .{
+            .name = "ok_cache_delete",
+            .args = &.{
+                "tabl",
+                "cache",
+                "delete",
+                "16998be61ab9953a70dc6528fc34673d",
+            },
+            .expected = .{
+                .cache = .{
+                    .delete = .{ .id = "16998be61ab9953a70dc6528fc34673d" },
+                },
+            },
+        },
+        .{
+            .name = "error_cache_delete_without_id",
+            .args = &.{ "tabl", "cache", "delete" },
+            .expected = CliError.MissingArguments,
         },
         .{
             .name = "error_cache_without_action",
