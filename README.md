@@ -33,7 +33,7 @@ city    age    …
 rows 40 to 59 of 1200000
 ```
 
-`page` imports the file into a cache the first time, then reads from it until the file changes. Caches are kept in `$XDG_CACHE_HOME/tabl/caches`, or `~/.cache/tabl/caches` by default.
+`page` imports the file into a cache the first time, then reads from it until the file changes. Caches are kept in `$XDG_CACHE_HOME/tabl/caches`, or `~/.cache/tabl/caches` by default. `tabl cache list` shows them, with the room they take.
 
 Its options, such as `--decimal-comma`, change what the cache holds: the file is imported again when they change. Run `tabl` alone to list them.
 

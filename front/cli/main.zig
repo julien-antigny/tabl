@@ -13,6 +13,7 @@ const usage =
     \\  page <file.csv> <first row> <row count> [options]
     \\                                           print rows of a file, from its cache
     \\  preview <file.csv> <rows>                print the first rows of a file
+    \\  cache list                               list the caches and the room they take
     \\
     \\options of page:
     \\  --decimal-comma   decimals use a comma: 1,5
@@ -44,6 +45,9 @@ pub fn main(init: std.process.Init) !void {
         .scan => |scan| run.scan(init, scan, out, &diagnostics),
         .page => |page| run.page(init, page, out, err_out, &diagnostics),
         .preview => |preview| run.preview(init, preview, out, &diagnostics),
+        .cache => |cache| switch (cache) {
+            .list => |list| run.listCaches(init, list, out, err_out, &diagnostics),
+        },
     };
 
     result catch |err| {

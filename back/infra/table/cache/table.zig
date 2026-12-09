@@ -18,7 +18,6 @@ const widthOf = @import("block_draft.zig").widthOf;
 const page_align = std.heap.page_size_min;
 const Bytes = []align(page_align) const u8;
 const no_bytes: [0]u8 align(page_align) = .{};
-const max_meta_size = 1024 * 1024;
 
 const MappedFile = struct {
     file: std.Io.File,
@@ -203,18 +202,7 @@ pub const CacheTable = struct {
         self.cache_dir = cache_dir;
 
         self.current_file = meta.file_name;
-        const meta_bytes = cache_dir.readFileAlloc(
-            self.io,
-            meta.file_name,
-            self.allocator,
-            .limited(max_meta_size),
-        ) catch |err| switch (err) {
-            error.FileNotFound => return CacheError.Incomplete,
-            else => return err,
-        };
-        defer self.allocator.free(meta_bytes);
-
-        self.parsed = try meta.parse(self.allocator, meta_bytes);
+        self.parsed = try meta.read(self.io, cache_dir, self.allocator);
         const description = self.parsed.?.value;
 
         const names = try arena.alloc([]const u8, description.columns.len);

@@ -11,8 +11,9 @@ const CsvReader = @import("../csv/reader.zig").CsvReader;
 const CacheTable = @import("../cache/table.zig").CacheTable;
 const CacheWriter = @import("../cache/writer.zig").CacheWriter;
 const CacheOptions = @import("../cache/meta.zig").Options;
-const CacheRegister = @import("../cache/register.zig").CacheRegister;
-const CacheId = @import("../cache/register.zig").CacheID;
+const TablCacheRepository = @import("../cache/repository.zig").TablCacheRepository;
+const getID = @import("../cache/repository.zig").getID;
+const CacheId = @import("../cache/repository.zig").CacheID;
 const Import = @import("import.zig").Import;
 const ImportOptions = @import("import.zig").ImportOptions;
 
@@ -145,7 +146,7 @@ pub const CachedTable = struct {
         );
         defer self.allocator.free(real_path);
 
-        self.id = CacheRegister.getID(real_path);
+        self.id = getID(real_path);
 
         // `new` opens nothing: the cache is read and checked by `isFresh`.
         self.inner = CacheTable.new(
@@ -159,8 +160,12 @@ pub const CachedTable = struct {
         // Otherwise the cache is built again. `close` resets `inner` on the
         // same path: its next call reads the new cache, no need to create it.
         self.inner.?.close();
-        const register: CacheRegister = .new(self.io, self.caches);
-        register.deleteCache(real_path) catch |err| return self.fail(
+        const repository: TablCacheRepository = .new(
+            self.io,
+            self.allocator,
+            self.caches,
+        );
+        repository.deleteCache(real_path) catch |err| return self.fail(
             err,
             error.Unwritable,
             "cannot delete the outdated cache",
@@ -302,7 +307,7 @@ const Fixture = struct {
             testing.allocator,
         );
         defer testing.allocator.free(real_path);
-        return CacheRegister.getID(real_path);
+        return getID(real_path);
     }
 
     /// Writes `name` in the cache of the source.
