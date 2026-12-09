@@ -12,11 +12,18 @@ pub const CacheID = [32]u8;
 
 pub const TablCacheRepository = struct {
     io: std.Io,
+    /// For the work of the repository, freed before it returns. What it
+    /// returns is allocated with the allocator of the call instead.
+    allocator: std.mem.Allocator,
     /// Must be opened with `.iterate = true` for `list`.
     caches: std.Io.Dir,
 
-    pub fn new(io: std.Io, caches: std.Io.Dir) TablCacheRepository {
-        return .{ .io = io, .caches = caches };
+    pub fn new(
+        io: std.Io,
+        allocator: std.mem.Allocator,
+        caches: std.Io.Dir,
+    ) TablCacheRepository {
+        return .{ .io = io, .allocator = allocator, .caches = caches };
     }
 
     pub fn repository(self: *TablCacheRepository) CacheRepository {
@@ -62,7 +69,7 @@ pub const TablCacheRepository = struct {
     ) ![]Cache {
         var caches: std.ArrayList(Cache) = .empty;
         errdefer {
-            for (caches.items) |cache| allocator.free(cache.source_path);
+            for (caches.items) |cache| free(allocator, cache);
             caches.deinit(allocator);
         }
 
@@ -78,13 +85,13 @@ pub const TablCacheRepository = struct {
                 // one such cache must not hide the others.
                 else => continue,
             };
-            errdefer allocator.free(cache.source_path);
+            errdefer free(allocator, cache);
             try caches.append(allocator, cache);
         }
         return caches.toOwnedSlice(allocator);
     }
 
-    /// The cache in the folder `name`.
+    /// The cache in the folder `name`: its name is its id.
     fn readCache(
         self: *TablCacheRepository,
         allocator: std.mem.Allocator,
@@ -93,17 +100,27 @@ pub const TablCacheRepository = struct {
         var dir = try self.caches.openDir(self.io, name, .{ .iterate = true });
         defer dir.close(self.io);
 
-        const parsed = try meta.read(self.io, dir, allocator);
+        // The meta is only read here: it is not kept with what is returned.
+        const parsed = try meta.read(self.io, dir, self.allocator);
         defer parsed.deinit();
         const size = try sizeOf(self.io, dir);
 
+        const id = try allocator.dupe(u8, name);
+        errdefer allocator.free(id);
         return .{
+            .id = id,
             .source_path = try allocator.dupe(u8, parsed.value.source.path),
             .size_bytes = size,
             .nb_rows = parsed.value.rows,
         };
     }
 };
+
+/// Frees what `readCache` allocated for one cache.
+fn free(allocator: std.mem.Allocator, cache: Cache) void {
+    allocator.free(cache.id);
+    allocator.free(cache.source_path);
+}
 
 /// The size of the files of a cache: it has no sub-folder.
 fn sizeOf(io: std.Io, dir: std.Io.Dir) !u64 {

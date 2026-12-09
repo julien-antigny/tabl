@@ -5,6 +5,8 @@ const CacheError = @import("errors.zig").CacheError;
 /// What the user sees of a cache: the file it was built from,
 /// and the room it takes on the disk.
 pub const Cache = struct {
+    /// How the repository names the cache: the user finds it with it.
+    id: []const u8,
     /// The absolute path of the source file.
     source_path: []const u8,
     /// The size of all the files of the cache.

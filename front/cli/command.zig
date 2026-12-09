@@ -6,6 +6,7 @@ pub const Command = union(enum) {
     scan: ScanCommand,
     page: PageCommand,
     preview: PreviewCommand,
+    cache: CacheCommand,
 };
 
 pub const ScanCommand = struct {
@@ -23,6 +24,12 @@ pub const PreviewCommand = struct {
     csv_path: []const u8,
     size: usize,
 };
+
+pub const CacheCommand = union(enum) {
+    list: CacheListCommand,
+};
+
+pub const CacheListCommand = struct {};
 
 pub fn parse(args: []const [:0]const u8) CliError!Command {
     if (args.len < 2) return CliError.MissingArguments;
@@ -49,6 +56,15 @@ pub fn parse(args: []const [:0]const u8) CliError!Command {
             .csv_path = args[2],
             .size = try parseNumber(usize, args[3]),
         } };
+    }
+
+    if (std.mem.eql(u8, name, "cache")) {
+        if (args.len < 3) return CliError.MissingArguments;
+        const action = args[2];
+        if (std.mem.eql(u8, action, "list")) {
+            return .{ .cache = .{ .list = .{} } };
+        }
+        return CliError.UnknownCommand;
     }
 
     return CliError.UnknownCommand;
@@ -185,6 +201,21 @@ test "parse" {
             .name = "error_preview_rows_not_a_number",
             .args = &.{ "tabl", "preview", "sales.csv", "many" },
             .expected = CliError.InvalidNumber,
+        },
+        .{
+            .name = "ok_cache_list",
+            .args = &.{ "tabl", "cache", "list" },
+            .expected = .{ .cache = .{ .list = .{} } },
+        },
+        .{
+            .name = "error_cache_without_action",
+            .args = &.{ "tabl", "cache" },
+            .expected = CliError.MissingArguments,
+        },
+        .{
+            .name = "error_cache_unknown_action",
+            .args = &.{ "tabl", "cache", "purge" },
+            .expected = CliError.UnknownCommand,
         },
         .{
             .name = "error_no_command",

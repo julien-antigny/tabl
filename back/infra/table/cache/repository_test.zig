@@ -22,7 +22,7 @@ const Fixture = struct {
         return .{
             .tmp = tmp,
             .caches = caches,
-            .repository = .new(testing.io, caches),
+            .repository = .new(testing.io, testing.allocator, caches),
         };
     }
 
@@ -71,7 +71,10 @@ const Fixture = struct {
     }
 
     fn free(caches: []Cache) void {
-        for (caches) |cache| testing.allocator.free(cache.source_path);
+        for (caches) |cache| {
+            testing.allocator.free(cache.id);
+            testing.allocator.free(cache.source_path);
+        }
         testing.allocator.free(caches);
     }
 
@@ -122,8 +125,10 @@ test "list gives the source and the rows of each cache" {
     defer Fixture.free(caches);
 
     try testing.expectEqual(2, caches.len);
+    try testing.expectEqualStrings("lyon", caches[0].id);
     try testing.expectEqualStrings("/data/lyon.csv", caches[0].source_path);
     try testing.expectEqual(3, caches[0].nb_rows);
+    try testing.expectEqualStrings("paris", caches[1].id);
     try testing.expectEqualStrings("/data/paris.csv", caches[1].source_path);
     try testing.expectEqual(5, caches[1].nb_rows);
 }

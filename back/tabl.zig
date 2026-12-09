@@ -12,6 +12,7 @@ pub const ListCaches = @import("app/cache/cache.zig").ListCaches;
 pub const PreviewResult = @import("app/preview/preview.zig").Result;
 pub const CsvReader = @import("infra/table/csv/reader.zig").CsvReader;
 pub const CachedTable = @import("infra/table/cached/table.zig").CachedTable;
+pub const TablCacheRepository = @import("infra/table/cache/repository.zig").TablCacheRepository;
 
 test {
     std.testing.refAllDecls(@This());

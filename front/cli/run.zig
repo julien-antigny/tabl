@@ -5,6 +5,7 @@ const grid = @import("grid.zig");
 const ScanCommand = @import("command.zig").ScanCommand;
 const PageCommand = @import("command.zig").PageCommand;
 const PreviewCommand = @import("command.zig").PreviewCommand;
+const CacheListCommand = @import("command.zig").CacheListCommand;
 
 const Diagnostics = tabl.diagnostic.Diagnostics;
 
@@ -36,8 +37,8 @@ pub fn page(
     err_out: *std.Io.Writer,
     diagnostics: *Diagnostics,
 ) !void {
-    var caches = try openCaches(init);
-    defer caches.close(init.io);
+    var folder = try openCaches(init);
+    defer folder.close(init.io);
 
     // The number of threads only changes the speed: it is not an option.
     var options = command.options;
@@ -46,7 +47,7 @@ pub fn page(
     var cached = tabl.CachedTable.new(
         init.io,
         init.gpa,
-        caches,
+        folder,
         std.Io.Dir.cwd(),
         command.csv_path,
         options,
@@ -101,6 +102,7 @@ fn printDuration(out: *std.Io.Writer, duration: std.Io.Duration) !void {
 
 /// Opens the folder of the caches, created if needed:
 /// `$XDG_CACHE_HOME/tabl/caches`, or `~/.cache/tabl/caches` by default.
+/// It can be iterated, to list the caches.
 fn openCaches(init: std.process.Init) !std.Io.Dir {
     const arena = init.arena.allocator();
     const path = if (init.environ_map.get("XDG_CACHE_HOME")) |root|
@@ -110,7 +112,47 @@ fn openCaches(init: std.process.Init) !std.Io.Dir {
     else
         return error.CacheFolderUnknown;
 
-    return std.Io.Dir.cwd().createDirPathOpen(init.io, path, .{});
+    return std.Io.Dir.cwd().createDirPathOpen(init.io, path, .{
+        .open_options = .{ .iterate = true },
+    });
+}
+
+pub fn listCaches(
+    init: std.process.Init,
+    command: CacheListCommand,
+    out: *std.Io.Writer,
+    err_out: *std.Io.Writer,
+    diagnostics: *Diagnostics,
+) !void {
+    _ = command;
+    var folder = try openCaches(init);
+    defer folder.close(init.io);
+
+    var repository = tabl.TablCacheRepository.new(init.io, init.gpa, folder);
+    const result = try tabl.ListCaches.new(repository.repository()).run(
+        init.gpa,
+        diagnostics,
+    );
+    defer result.deinit();
+
+    // One row per cache: its id, its source, its size, then its rows.
+    const arena = init.arena.allocator();
+    const rows = try arena.alloc(tabl.Row, result.caches.len);
+    for (rows, result.caches) |*row, cache| {
+        const size = try std.fmt.allocPrint(arena, "{Bi:.1}", .{cache.size_bytes});
+        row.* = .{ .values = try arena.dupe(tabl.Value, &.{
+            .{ .text = cache.id },
+            .{ .text = cache.source_path },
+            .{ .text = size },
+            .{ .integer = cache.nb_rows },
+        }) };
+    }
+
+    _ = try printRows(init, out, &.{ "cache", "source", "size", "rows" }, rows, 0);
+    try err_out.print("{d} caches · {Bi:.1} in total\n", .{
+        result.caches.len,
+        result.total_bytes,
+    });
 }
 
 pub fn preview(

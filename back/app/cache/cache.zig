@@ -74,10 +74,10 @@ fn fail(err: ListCachesError, diagnostics: *Diagnostics) ListCachesError {
 test "run sorts the caches from the biggest and sums their sizes" {
     var repository: MockCacheRepository = .{
         .caches = &.{
-            .{ .source_path = "/data/small.csv", .size_bytes = 10, .nb_rows = 1 },
-            .{ .source_path = "/data/big.csv", .size_bytes = 300, .nb_rows = 30 },
-            .{ .source_path = "/data/b.csv", .size_bytes = 50, .nb_rows = 5 },
-            .{ .source_path = "/data/a.csv", .size_bytes = 50, .nb_rows = 5 },
+            .{ .id = "small", .source_path = "/data/small.csv", .size_bytes = 10, .nb_rows = 1 },
+            .{ .id = "big", .source_path = "/data/big.csv", .size_bytes = 300, .nb_rows = 30 },
+            .{ .id = "b", .source_path = "/data/b.csv", .size_bytes = 50, .nb_rows = 5 },
+            .{ .id = "a", .source_path = "/data/a.csv", .size_bytes = 50, .nb_rows = 5 },
         },
     };
     var diagnostics: Diagnostics = .{};

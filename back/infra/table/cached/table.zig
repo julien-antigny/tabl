@@ -160,7 +160,11 @@ pub const CachedTable = struct {
         // Otherwise the cache is built again. `close` resets `inner` on the
         // same path: its next call reads the new cache, no need to create it.
         self.inner.?.close();
-        const repository: TablCacheRepository = .new(self.io, self.caches);
+        const repository: TablCacheRepository = .new(
+            self.io,
+            self.allocator,
+            self.caches,
+        );
         repository.deleteCache(real_path) catch |err| return self.fail(
             err,
             error.Unwritable,
