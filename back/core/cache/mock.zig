@@ -40,7 +40,7 @@ pub const MockCacheRepository = struct {
         for (copies, self.caches) |*copy, cache| {
             copy.* = cache;
             copy.id = try allocator.dupe(u8, cache.id);
-            copy.source_path = try allocator.dupe(u8, cache.source_path);
+            if (cache.source_path) |path| copy.source_path = try allocator.dupe(u8, path);
         }
         return copies;
     }
