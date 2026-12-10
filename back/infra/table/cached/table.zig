@@ -7,8 +7,8 @@ const CacheOptions = @import("../cache/meta.zig").Options;
 const TablCacheRepository = @import("../cache/repository.zig").TablCacheRepository;
 const getID = @import("../cache/repository.zig").getID;
 const CacheId = @import("../cache/repository.zig").CacheID;
-const Import = @import("import.zig").Import;
-const ImportOptions = @import("import.zig").ImportOptions;
+const Import = @import("import/import.zig").Import;
+const ImportOptions = @import("import/import.zig").ImportOptions;
 
 pub const CachedTable = struct {
     io: std.Io,
