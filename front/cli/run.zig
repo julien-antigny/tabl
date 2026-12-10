@@ -157,6 +157,7 @@ pub fn listCaches(
     for (states) |state| {
         for (result.caches) |cache| {
             if (cache.state != state[0]) continue;
+
             try rows.append(arena, .{
                 cache.id,
                 state[1],
