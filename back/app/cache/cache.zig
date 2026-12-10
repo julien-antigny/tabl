@@ -60,6 +60,19 @@ pub const Caches = struct {
             return fail(err, "cannot delete the cache", diagnostics);
         };
     }
+
+    pub fn clear(
+        self: Caches,
+        gpa: std.mem.Allocator,
+        diagnostics: *core.Diagnostics,
+    ) CachesError!void {
+        const res = try self.list(gpa, diagnostics);
+        defer res.deinit();
+
+        for (res.caches) |cache| {
+            try self.delete(cache.id, diagnostics);
+        }
+    }
 };
 
 /// The same size is ordered by id, so that the list does not change from
@@ -196,4 +209,49 @@ test "delete translates an unknown id and stacks its diagnostic" {
     try std.testing.expectEqual(2, diagnostics.size);
     try std.testing.expectEqual(.app, diagnostics.last().?.layer);
     try std.testing.expectEqual(.infra, diagnostics.last().?.cause.?.layer);
+}
+
+test "clear deletes every cache, whatever its state" {
+    var repository: core.MockCacheRepository = .{
+        .caches = &.{
+            .{ .id = "lyon", .state = .ok, .source_path = "/data/lyon.csv", .size_bytes = 10, .nb_rows = 1 },
+            .{ .id = "old", .state = .invalid_version, .source_path = null, .size_bytes = 20, .nb_rows = null },
+            .{ .id = "broken", .state = .corrupted, .source_path = null, .size_bytes = 30, .nb_rows = null },
+        },
+    };
+    var diagnostics: core.Diagnostics = .{};
+
+    try Caches.new(repository.repository()).clear(std.testing.allocator, &diagnostics);
+
+    try std.testing.expectEqual(3, repository.nb_deleted);
+    try std.testing.expectEqual(0, diagnostics.size);
+}
+
+test "clear does nothing when there is no cache" {
+    var repository: core.MockCacheRepository = .{};
+    var diagnostics: core.Diagnostics = .{};
+
+    try Caches.new(repository.repository()).clear(std.testing.allocator, &diagnostics);
+
+    try std.testing.expectEqual(0, repository.nb_deleted);
+    try std.testing.expectEqual(0, diagnostics.size);
+}
+
+test "clear deletes nothing when the caches cannot be listed" {
+    var repository: core.MockCacheRepository = .{
+        .caches = &.{
+            .{ .id = "lyon", .state = .ok, .source_path = "/data/lyon.csv", .size_bytes = 10, .nb_rows = 1 },
+        },
+        .failure = error.Unreadable,
+    };
+    var diagnostics: core.Diagnostics = .{};
+
+    try std.testing.expectError(
+        error.Unreadable,
+        Caches.new(repository.repository()).clear(std.testing.allocator, &diagnostics),
+    );
+
+    try std.testing.expectEqual(0, repository.nb_deleted);
+    try std.testing.expectEqual(2, diagnostics.size);
+    try std.testing.expectEqual(.app, diagnostics.last().?.layer);
 }

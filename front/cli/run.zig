@@ -7,6 +7,7 @@ const PageCommand = @import("command.zig").PageCommand;
 const PreviewCommand = @import("command.zig").PreviewCommand;
 const CacheListCommand = @import("command.zig").CacheListCommand;
 const CacheDeleteCommand = @import("command.zig").CacheDeleteCommand;
+const CacheClearCommand = @import("command.zig").CacheClearCommand;
 
 const Diagnostics = tabl.core.diagnostic.Diagnostics;
 
@@ -220,6 +221,21 @@ pub fn deleteCache(
     var repository = tabl.infra.TablCacheRepository.new(init.io, init.gpa, folder);
     try tabl.app.Caches.new(repository.repository()).delete(command.id, diagnostics);
     try err_out.print("deleted {s}\n", .{command.id});
+}
+
+pub fn clearCaches(
+    init: std.process.Init,
+    command: CacheClearCommand,
+    err_out: *std.Io.Writer,
+    diagnostics: *Diagnostics,
+) !void {
+    _ = command;
+    var folder = try openCaches(init);
+    defer folder.close(init.io);
+
+    var repository = tabl.infra.TablCacheRepository.new(init.io, init.gpa, folder);
+    try tabl.app.Caches.new(repository.repository()).clear(init.gpa, diagnostics);
+    try err_out.writeAll("deleted every cache\n");
 }
 
 pub fn preview(

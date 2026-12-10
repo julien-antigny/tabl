@@ -28,9 +28,13 @@ pub const PreviewCommand = struct {
 pub const CacheCommand = union(enum) {
     list: CacheListCommand,
     delete: CacheDeleteCommand,
+    clear: CacheClearCommand,
 };
 
 pub const CacheListCommand = struct {};
+
+/// No arguments: every cache is deleted, whatever its state.
+pub const CacheClearCommand = struct {};
 
 pub const CacheDeleteCommand = struct {
     /// As `tabl cache list` shows it.
@@ -73,6 +77,9 @@ pub fn parse(args: []const [:0]const u8) CliError!Command {
         if (std.mem.eql(u8, action, "delete")) {
             if (args.len < 4) return CliError.MissingArguments;
             return .{ .cache = .{ .delete = .{ .id = args[3] } } };
+        }
+        if (std.mem.eql(u8, action, "clear")) {
+            return .{ .cache = .{ .clear = .{} } };
         }
         return CliError.UnknownCommand;
     }
@@ -235,6 +242,11 @@ test "parse" {
             .name = "error_cache_delete_without_id",
             .args = &.{ "tabl", "cache", "delete" },
             .expected = CliError.MissingArguments,
+        },
+        .{
+            .name = "ok_cache_clear",
+            .args = &.{ "tabl", "cache", "clear" },
+            .expected = .{ .cache = .{ .clear = .{} } },
         },
         .{
             .name = "error_cache_without_action",
