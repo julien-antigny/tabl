@@ -142,27 +142,32 @@ pub fn listCaches(
     );
     defer result.deinit();
 
-    // The caches that cannot be used have nothing to show but their room:
-    // they are only counted, by state, below the table.
-    const Tally = struct { count: usize = 0, bytes: u64 = 0 };
-    var tallies: std.EnumArray(tabl.CacheState, Tally) = .initFill(.{});
-    for (result.caches) |cache| {
-        const tally = tallies.getPtr(cache.state);
-        tally.count += 1;
-        tally.bytes += cache.size_bytes;
-    }
+    // Every cache is shown, so that any of them can be deleted by its id:
+    // the usable ones first, then the ones that will never be.
+    const states = [_]struct { tabl.CacheState, []const u8 }{
+        .{ .ok, "ok" },
+        .{ .invalid_version, "invalid version" },
+        .{ .corrupted, "corrupted" },
+    };
 
-    // One row per usable cache: its id, its source, its size, then its rows.
+    // One row per cache: its id, its state, its source, its size, then its
+    // rows. A cache that cannot be read tells neither its source nor its rows.
     const arena = init.arena.allocator();
-    var rows: std.ArrayList([4][]const u8) = .empty;
-    for (result.caches) |cache| {
-        if (cache.state != .ok) continue;
-        try rows.append(arena, .{
-            cache.id,
-            cache.source_path.?,
-            try std.fmt.allocPrint(arena, "{Bi:.1}", .{cache.size_bytes}),
-            try std.fmt.allocPrint(arena, "{d}", .{cache.nb_rows.?}),
-        });
+    var rows: std.ArrayList([5][]const u8) = .empty;
+    for (states) |state| {
+        for (result.caches) |cache| {
+            if (cache.state != state[0]) continue;
+            try rows.append(arena, .{
+                cache.id,
+                state[1],
+                cache.source_path orelse "",
+                try std.fmt.allocPrint(arena, "{Bi:.1}", .{cache.size_bytes}),
+                if (cache.nb_rows) |nb_rows|
+                    try std.fmt.allocPrint(arena, "{d}", .{nb_rows})
+                else
+                    "",
+            });
+        }
     }
 
     if (try std.Io.File.stdout().isTty(init.io)) {
@@ -170,15 +175,15 @@ pub fn listCaches(
         if (rows.items.len > 0) {
             try printColumns(
                 out,
-                4,
-                .{ "CACHE", "SOURCE", "SIZE", "ROWS" },
-                .{ false, false, true, true },
+                5,
+                .{ "CACHE", "STATE", "SOURCE", "SIZE", "ROWS" },
+                .{ false, false, false, true, true },
                 rows.items,
             );
             try out.writeByte('\n');
         }
     } else {
-        try printNames(out, &.{ "cache", "source", "size", "rows" });
+        try printNames(out, &.{ "cache", "state", "source", "size", "rows" });
         for (rows.items) |row| try printNames(out, &row);
     }
 
@@ -186,23 +191,19 @@ pub fn listCaches(
         try err_out.writeAll("no cache\n");
         return;
     }
-    const ok = tallies.get(.ok);
-    try err_out.print("{d} caches ({Bi:.1})", .{ ok.count, ok.bytes });
-    const unusable = [_]struct { tabl.CacheState, []const u8 }{
-        .{ .corrupted, "corrupted" },
-        .{ .invalid_version, "of another version" },
-    };
-    for (unusable) |entry| {
-        const tally = tallies.get(entry[0]);
-        if (tally.count == 0) continue;
-        try err_out.print(
-            " · {d} {s} ({Bi:.1})",
-            .{ tally.count, entry[1], tally.bytes },
-        );
-    }
-    // With only usable caches, the total would repeat their size.
-    if (ok.count != result.caches.len) {
-        try err_out.print(" · {Bi:.1} in total", .{result.total_bytes});
+
+    // All the caches, then the number and the room of the unusable ones.
+    try err_out.print("{d} caches ({Bi:.1})", .{ result.caches.len, result.total_bytes });
+    for (states[1..]) |state| {
+        var count: usize = 0;
+        var bytes: u64 = 0;
+        for (result.caches) |cache| {
+            if (cache.state != state[0]) continue;
+            count += 1;
+            bytes += cache.size_bytes;
+        }
+        if (count == 0) continue;
+        try err_out.print(" · {d} {s} ({Bi:.1})", .{ count, state[1], bytes });
     }
     try err_out.writeByte('\n');
 }
@@ -294,13 +295,16 @@ fn printLine(
     right_aligned: [count]bool,
     texts: [count][]const u8,
 ) !void {
-    for (texts, widths, right_aligned, 0..) |text, width, right, index| {
+    // No spaces at the end of the line, even when its last texts are empty.
+    var end: usize = count;
+    while (end > 0 and texts[end - 1].len == 0) end -= 1;
+
+    for (texts[0..end], widths[0..end], right_aligned[0..end], 0..) |text, width, right, index| {
         if (index > 0) try out.writeAll("  ");
         const padding = width - getNbChars(text);
         if (right) try out.splatByteAll(' ', padding);
         try out.writeAll(text);
-        // No spaces at the end of the line.
-        if (!right and index + 1 < count) try out.splatByteAll(' ', padding);
+        if (!right and index + 1 < end) try out.splatByteAll(' ', padding);
     }
     try out.writeByte('\n');
 }
