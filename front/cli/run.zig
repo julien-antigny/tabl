@@ -136,7 +136,7 @@ pub fn listCaches(
     defer folder.close(init.io);
 
     var repository = tabl.TablCacheRepository.new(init.io, init.gpa, folder);
-    const result = try tabl.ListCaches.new(repository.repository()).run(
+    const result = try tabl.Caches.new(repository.repository()).list(
         init.gpa,
         diagnostics,
     );
@@ -218,7 +218,7 @@ pub fn deleteCache(
     defer folder.close(init.io);
 
     var repository = tabl.TablCacheRepository.new(init.io, init.gpa, folder);
-    try tabl.DeleteCache.new(repository.repository()).run(command.id, diagnostics);
+    try tabl.Caches.new(repository.repository()).delete(command.id, diagnostics);
     try err_out.print("deleted {s}\n", .{command.id});
 }
 
