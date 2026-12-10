@@ -1,15 +1,11 @@
 const std = @import("std");
-const Row = @import("../../core/table/row.zig").Row;
-const Value = @import("../../core/table/value.zig").Value;
-const Reader = @import("../../core/table/reader.zig").Reader;
-const MockReader = @import("../../core/table/reader_mock.zig").MockReader;
-const Diagnostics = @import("../../core/diagnostic.zig").Diagnostics;
+const core = @import("../../core.zig");
 const PreviewError = @import("errors.zig").PreviewError;
 
 pub const Result = struct {
     arena: std.heap.ArenaAllocator,
     names: []const []const u8,
-    rows: []const Row,
+    rows: []const core.Row,
 
     pub fn deinit(self: Result) void {
         self.arena.deinit();
@@ -17,9 +13,9 @@ pub const Result = struct {
 };
 
 pub const Preview = struct {
-    reader: Reader,
+    reader: core.Reader,
 
-    pub fn new(reader: Reader) Preview {
+    pub fn new(reader: core.Reader) Preview {
         return .{ .reader = reader };
     }
 
@@ -27,7 +23,7 @@ pub const Preview = struct {
         self: Preview,
         size: usize,
         gpa: std.mem.Allocator,
-        diagnostics: *Diagnostics,
+        diagnostics: *core.Diagnostics,
     ) PreviewError!Result {
         const header = self.reader.header(diagnostics) catch |err| {
             return fail(err, diagnostics);
@@ -49,8 +45,8 @@ pub const Preview = struct {
             name.* = try allocator.dupe(u8, source);
         }
 
-        const rows = try allocator.alloc(Row, size);
-        const cells = try allocator.alloc(Value, size * columns);
+        const rows = try allocator.alloc(core.Row, size);
+        const cells = try allocator.alloc(core.Value, size * columns);
 
         var count: usize = 0;
         while (count < size) : (count += 1) {
@@ -78,7 +74,7 @@ pub const Preview = struct {
     }
 };
 
-fn fail(err: PreviewError, diagnostics: *Diagnostics) PreviewError {
+fn fail(err: PreviewError, diagnostics: *core.Diagnostics) PreviewError {
     diagnostics.push(.{
         .layer = .app,
         .kind = err,
@@ -89,7 +85,7 @@ fn fail(err: PreviewError, diagnostics: *Diagnostics) PreviewError {
 }
 
 test "run" {
-    const all_rows = [_]Row{
+    const all_rows = [_]core.Row{
         .{ .values = &.{ .{ .text = "Alice" }, .{ .text = "Paris" } } },
         .{ .values = &.{ .{ .text = "Bob" }, .empty } },
         .{ .values = &.{ .{ .text = "Carol" }, .{ .text = "Nantes" } } },
@@ -99,9 +95,9 @@ test "run" {
 
     const Case = struct {
         name: []const u8,
-        rows: []const Row,
+        rows: []const core.Row,
         size: usize,
-        expected: []const Row,
+        expected: []const core.Row,
     };
 
     const cases = [_]Case{
@@ -140,11 +136,11 @@ test "run" {
     for (cases) |case| {
         errdefer std.debug.print("case: {s}\n", .{case.name});
 
-        var mock: MockReader = .{
+        var mock: core.MockReader = .{
             .names = &.{ "name", "city" },
             .rows = case.rows,
         };
-        var diagnostics: Diagnostics = .{};
+        var diagnostics: core.Diagnostics = .{};
 
         const result = try Preview.new(mock.reader()).run(
             case.size,
@@ -163,7 +159,7 @@ test "run" {
 }
 
 test "run keeps every kind of value" {
-    const rows = [_]Row{.{ .values = &.{
+    const rows = [_]core.Row{.{ .values = &.{
         .{ .text = "Paris" },
         .empty,
         .{ .integer = -31 },
@@ -171,11 +167,11 @@ test "run keeps every kind of value" {
         .{ .boolean = true },
         .{ .date = 19797 },
     } }};
-    var mock: MockReader = .{
+    var mock: core.MockReader = .{
         .names = &.{ "text", "empty", "integer", "decimal", "boolean", "date" },
         .rows = &rows,
     };
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     const result = try Preview.new(mock.reader()).run(
         10,
@@ -184,17 +180,17 @@ test "run keeps every kind of value" {
     );
     defer result.deinit();
 
-    try std.testing.expectEqualDeep(@as([]const Row, &rows), result.rows);
+    try std.testing.expectEqualDeep(@as([]const core.Row, &rows), result.rows);
     try std.testing.expectEqual(0, diagnostics.size);
 }
 
 test "run copies the names and texts into its arena" {
     const names = [_][]const u8{ "name", "city" };
-    const rows = [_]Row{
+    const rows = [_]core.Row{
         .{ .values = &.{ .{ .text = "Alice" }, .{ .text = "Paris" } } },
     };
-    var mock: MockReader = .{ .names = &names, .rows = &rows };
-    var diagnostics: Diagnostics = .{};
+    var mock: core.MockReader = .{ .names = &names, .rows = &rows };
+    var diagnostics: core.Diagnostics = .{};
 
     const result = try Preview.new(mock.reader()).run(
         10,
@@ -217,12 +213,12 @@ test "run copies the names and texts into its arena" {
 }
 
 test "run translates a reader failure and stacks its diagnostic" {
-    var mock: MockReader = .{
+    var mock: core.MockReader = .{
         .names = &.{"name"},
         .rows = &.{.{ .values = &.{.{ .text = "Alice" }} }},
         .failure = error.Malformed,
     };
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try std.testing.expectError(
         error.Malformed,
@@ -237,7 +233,7 @@ test "run translates a reader failure and stacks its diagnostic" {
 }
 
 test "run stops before a failure beyond size" {
-    var mock: MockReader = .{
+    var mock: core.MockReader = .{
         .names = &.{"name"},
         .rows = &.{
             .{ .values = &.{.{ .text = "Alice" }} },
@@ -246,7 +242,7 @@ test "run stops before a failure beyond size" {
         },
         .failure = error.Malformed,
     };
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     const result = try Preview.new(mock.reader()).run(
         2,

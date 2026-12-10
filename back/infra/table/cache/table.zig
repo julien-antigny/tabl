@@ -1,18 +1,10 @@
 const std = @import("std");
-const Diagnostics = @import("../../../core/diagnostic.zig").Diagnostics;
-const Header = @import("../../../core/table/header.zig").Header;
-const table_port = @import("../../../core/table/table.zig");
-const Table = table_port.Table;
-const Freshness = table_port.Freshness;
-const Preparation = table_port.Preparation;
-const TableError = @import("../../../core/table/errors.zig").TableError;
-const Value = @import("../../../core/table/value.zig").Value;
+const core = @import("../../../core.zig");
 const CacheError = @import("errors.zig").CacheError;
 const meta = @import("meta.zig");
 const EmptyMask = @import("empty_mask.zig").EmptyMask;
 const TextColumn = @import("text_column.zig").TextColumn;
 const ValuesColumn = @import("values_column.zig").ValuesColumn;
-const Type = @import("../../../core/table/type/type.zig").Type;
 const widthOf = @import("block_draft.zig").widthOf;
 
 const page_align = std.heap.page_size_min;
@@ -59,7 +51,7 @@ const Column = struct {
         values: ValuesColumn,
     },
 
-    fn value(self: Column, row: u32) Value {
+    fn value(self: Column, row: u32) core.Value {
         if (self.empty.isEmpty(row)) return .empty;
         return switch (self.data) {
             .text => |text| .{ .text = text.text(row) },
@@ -114,7 +106,7 @@ pub const CacheTable = struct {
         self.* = .new(self.io, self.allocator, self.dir, self.path);
     }
 
-    pub fn table(self: *CacheTable) Table {
+    pub fn table(self: *CacheTable) core.Table {
         return .{
             .ptr = self,
             .vtable = &.{
@@ -129,25 +121,25 @@ pub const CacheTable = struct {
 
     /// Maps the files of the cache and checks them against its meta.
     /// The cache is already built: there is nothing to prepare from a source.
-    fn prepare(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Preparation {
+    fn prepare(ptr: *anyopaque, diagnostics: *core.Diagnostics) core.TableError!core.Preparation {
         const self: *CacheTable = @ptrCast(@alignCast(ptr));
         self.open() catch |err| return self.fail(err, diagnostics);
         return .ready;
     }
 
-    fn header(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Header {
+    fn header(ptr: *anyopaque, diagnostics: *core.Diagnostics) core.TableError!core.Header {
         const self: *CacheTable = @ptrCast(@alignCast(ptr));
         _ = try prepare(self, diagnostics);
         return .{ .names = self.names };
     }
 
-    fn rowCount(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!u32 {
+    fn rowCount(ptr: *anyopaque, diagnostics: *core.Diagnostics) core.TableError!u32 {
         const self: *CacheTable = @ptrCast(@alignCast(ptr));
         _ = try prepare(self, diagnostics);
         return self.parsed.?.value.rows;
     }
 
-    fn value(ptr: *anyopaque, row: u32, column: usize) Value {
+    fn value(ptr: *anyopaque, row: u32, column: usize) core.Value {
         const self: *CacheTable = @ptrCast(@alignCast(ptr));
         std.debug.assert(self.opened);
         std.debug.assert(column < self.names.len);
@@ -168,8 +160,8 @@ pub const CacheTable = struct {
     /// Not part of the port: only the adapter that imports compares them.
     pub fn options(
         self: *CacheTable,
-        diagnostics: *Diagnostics,
-    ) TableError!meta.Options {
+        diagnostics: *core.Diagnostics,
+    ) core.TableError!meta.Options {
         _ = try prepare(self, diagnostics);
         return self.parsed.?.value.options;
     }
@@ -178,7 +170,7 @@ pub const CacheTable = struct {
         return block.first_row <= row;
     }
 
-    fn freshness(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Freshness {
+    fn freshness(ptr: *anyopaque, diagnostics: *core.Diagnostics) core.TableError!core.Freshness {
         const self: *CacheTable = @ptrCast(@alignCast(ptr));
         _ = try prepare(self, diagnostics);
         return self.compareWithSource() catch |err| self.fail(err, diagnostics);
@@ -241,7 +233,7 @@ pub const CacheTable = struct {
         std.mem.sort(Block, self.blocks, {}, startsBefore);
     }
 
-    fn mapColumnFiles(self: *CacheTable, cache_dir: std.Io.Dir, index: usize, column_type: Type) !ColumnFiles {
+    fn mapColumnFiles(self: *CacheTable, cache_dir: std.Io.Dir, index: usize, column_type: core.Type) !ColumnFiles {
         const empty = try self.mapColumnFile(cache_dir, index, "empty");
         if (column_type != .text) {
             return .{ .empty = empty, .values = try self.mapColumnFile(cache_dir, index, "values") };
@@ -258,7 +250,7 @@ pub const CacheTable = struct {
     fn checkSizes(
         self: *CacheTable,
         index: usize,
-        column_type: Type,
+        column_type: core.Type,
         blocks: []const meta.Block,
         files: ColumnFiles,
     ) !void {
@@ -289,7 +281,7 @@ pub const CacheTable = struct {
     fn loadColumn(
         self: *CacheTable,
         index: usize,
-        column_type: Type,
+        column_type: core.Type,
         block_column: meta.BlockColumn,
         rows: u32,
         files: ColumnFiles,
@@ -354,7 +346,7 @@ pub const CacheTable = struct {
         return self.files[self.mapped_files - 1].bytes();
     }
 
-    fn compareWithSource(self: *CacheTable) !Freshness {
+    fn compareWithSource(self: *CacheTable) !core.Freshness {
         const source = self.parsed.?.value.source;
         const stat = self.dir.statFile(
             self.io,
@@ -377,8 +369,8 @@ pub const CacheTable = struct {
     fn fail(
         self: *CacheTable,
         err: anyerror,
-        diagnostics: *Diagnostics,
-    ) TableError {
+        diagnostics: *core.Diagnostics,
+    ) core.TableError {
         diagnostics.push(.{
             .layer = .infra,
             .kind = err,
@@ -426,7 +418,7 @@ pub const CacheTable = struct {
 };
 
 /// The size of one column of a block in each of its files.
-fn blockSize(column_type: Type, rows: u32, block_column: meta.BlockColumn) Positions {
+fn blockSize(column_type: core.Type, rows: u32, block_column: meta.BlockColumn) Positions {
     const empty = (@as(usize, rows) + 7) / 8;
     if (column_type != .text) {
         return .{ .empty = empty, .values = @as(usize, rows) * widthOf(column_type).? };
@@ -443,11 +435,11 @@ fn startsBefore(_: void, a: Block, b: Block) bool {
     return a.rows < b.rows;
 }
 
-fn translate(err: anyerror) TableError {
+fn translate(err: anyerror) core.TableError {
     return switch (err) {
-        error.FileNotFound => TableError.NotFound,
-        error.OutOfMemory => TableError.OutOfMemory,
-        error.NotACache, error.UnsupportedVersion => TableError.Unsupported,
+        error.FileNotFound => core.TableError.NotFound,
+        error.OutOfMemory => core.TableError.OutOfMemory,
+        error.NotACache, error.UnsupportedVersion => core.TableError.Unsupported,
         error.Incomplete,
         error.InvalidMeta,
         error.InvalidOffsetWidth,
@@ -457,21 +449,19 @@ fn translate(err: anyerror) TableError {
         error.SizeMismatch,
         error.MaskSizeMismatch,
         error.LastEndMismatch,
-        => TableError.Malformed,
-        else => TableError.Unreadable,
+        => core.TableError.Malformed,
+        else => core.TableError.Unreadable,
     };
 }
 
 const testing = std.testing;
 const CacheWriter = @import("writer.zig").CacheWriter;
-const RowWriter = @import("../../../core/table/row_writer.zig").RowWriter;
-const ColumnType = @import("../../../core/table/type/type.zig").ColumnType;
 
 fn importTable(
     dir: std.Io.Dir,
     names: []const []const u8,
-    types: []const ColumnType,
-    rows: []const []const Value,
+    types: []const core.ColumnType,
+    rows: []const []const core.Value,
 ) !void {
     try importTableWith(dir, .{ .decimal_mark = .point }, names, types, rows);
 }
@@ -480,8 +470,8 @@ fn importTableWith(
     dir: std.Io.Dir,
     options: meta.Options,
     names: []const []const u8,
-    types: []const ColumnType,
-    rows: []const []const Value,
+    types: []const core.ColumnType,
+    rows: []const []const core.Value,
 ) !void {
     try dir.writeFile(
         testing.io,
@@ -498,7 +488,7 @@ fn importTableWith(
     );
     defer cache.close();
 
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
     const table_writer = cache.writer();
     try table_writer.header(.{ .names = names }, types, &diagnostics);
     const row_writer = (try table_writer.rowWriters(1, &diagnostics))[0];
@@ -526,18 +516,18 @@ test "reads back every value" {
     );
     defer cache.close();
     const table = cache.table();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     const names = (try table.header(&diagnostics)).names;
     try testing.expectEqual(2, names.len);
     try testing.expectEqualStrings("age", names[1]);
     try testing.expectEqual(3, try table.rowCount(&diagnostics));
 
-    try testing.expectEqualDeep(Value{ .text = "Paris" }, table.value(0, 0));
-    try testing.expectEqualDeep(Value{ .text = "31" }, table.value(0, 1));
-    try testing.expectEqualDeep(Value.empty, table.value(1, 0));
-    try testing.expectEqualDeep(Value{ .text = "Lyon" }, table.value(2, 0));
-    try testing.expectEqualDeep(Value{ .text = "" }, table.value(2, 1));
+    try testing.expectEqualDeep(core.Value{ .text = "Paris" }, table.value(0, 0));
+    try testing.expectEqualDeep(core.Value{ .text = "31" }, table.value(0, 1));
+    try testing.expectEqualDeep(core.Value.empty, table.value(1, 0));
+    try testing.expectEqualDeep(core.Value{ .text = "Lyon" }, table.value(2, 0));
+    try testing.expectEqualDeep(core.Value{ .text = "" }, table.value(2, 1));
     try testing.expectEqual(.fresh, try table.freshness(&diagnostics));
 }
 
@@ -559,7 +549,7 @@ test "options reads the import options of the cache" {
         "sales.tabl",
     );
     defer cache.close();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try testing.expectEqual(
         meta.Options{ .decimal_mark = .comma, .sample_rows = 100 },
@@ -578,7 +568,7 @@ test "options fails like the table when the cache cannot be opened" {
         "missing.tabl",
     );
     defer cache.close();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try testing.expectError(
         error.NotFound,
@@ -614,10 +604,10 @@ test "reads back typed values" {
     var cache: CacheTable = .new(testing.io, testing.allocator, tmp.dir, "sales.tabl");
     defer cache.close();
     const table = cache.table();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
     try testing.expectEqual(3, try table.rowCount(&diagnostics));
 
-    const expected = [_][4]Value{
+    const expected = [_][4]core.Value{
         .{ .{ .integer = -31 }, .{ .decimal = 1.5 }, .{ .boolean = true }, .{ .date = 19797 } },
         .{ .empty, .empty, .empty, .empty },
         .{ .{ .integer = 0 }, .{ .decimal = 0 }, .{ .boolean = false }, .{ .date = -1 } },
@@ -641,7 +631,7 @@ test "reads a table without rows" {
         "sales.tabl",
     );
     defer cache.close();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try testing.expectEqual(0, try cache.table().rowCount(&diagnostics));
     try testing.expectEqual(
@@ -665,7 +655,7 @@ test "reads back rows from blocks written out of order, ends unaligned" {
     );
     defer writer.close();
     writer.narrow_limit = 6;
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
     const table_writer = writer.writer();
     try table_writer.header(.{ .names = &.{ "city", "age" } }, &.{ .text, .integer }, &diagnostics);
     const row_writer = (try table_writer.rowWriters(1, &diagnostics))[0];
@@ -682,7 +672,7 @@ test "reads back rows from blocks written out of order, ends unaligned" {
     const table = cache.table();
     try testing.expectEqual(4, try table.rowCount(&diagnostics));
 
-    const expected = [_][2]Value{
+    const expected = [_][2]core.Value{
         .{ .{ .text = "Paris" }, .{ .integer = 1 } },
         .{ .{ .text = "Lyon" }, .empty },
         .{ .empty, .{ .integer = 3 } },
@@ -699,23 +689,23 @@ test "reads back rows from blocks written out of order, ends unaligned" {
 /// Writes the parts `first_part`, `first_part + step`, … with its own row writer:
 /// part `p` holds the rows `3p` to `3p + 2`.
 const WritePartsTask = struct {
-    row_writer: RowWriter,
+    row_writer: core.RowWriter,
     first_part: usize,
     step: usize,
     parts: usize,
-    diagnostics: Diagnostics = .{},
-    result: TableError!void = {},
+    diagnostics: core.Diagnostics = .{},
+    result: core.TableError!void = {},
 
     fn run(self: *WritePartsTask) void {
         self.result = self.writeParts();
     }
 
-    fn writeParts(self: *WritePartsTask) TableError!void {
+    fn writeParts(self: *WritePartsTask) core.TableError!void {
         var part = self.first_part;
         while (part < self.parts) : (part += self.step) {
             for (0..3) |index| {
                 const row: i64 = @intCast(part * 3 + index);
-                const city: Value = switch (index) {
+                const city: core.Value = switch (index) {
                     0 => .{ .text = "Paris" },
                     1 => .{ .text = "Lyon" },
                     else => .empty,
@@ -744,7 +734,7 @@ test "reads back rows written by row writers at the same time" {
         .{ .decimal_mark = .point },
     );
     defer writer.close();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
     const table_writer = writer.writer();
     try table_writer.header(.{ .names = &.{ "city", "row" } }, &.{ .text, .integer }, &diagnostics);
     const row_writers = try table_writer.rowWriters(4, &diagnostics);
@@ -770,13 +760,13 @@ test "reads back rows written by row writers at the same time" {
 
     for (0..30) |row| {
         errdefer std.debug.print("row: {d}\n", .{row});
-        const city: Value = switch (row % 3) {
+        const city: core.Value = switch (row % 3) {
             0 => .{ .text = "Paris" },
             1 => .{ .text = "Lyon" },
             else => .empty,
         };
         try testing.expectEqualDeep(city, table.value(@intCast(row), 0));
-        try testing.expectEqualDeep(Value{ .integer = @intCast(row) }, table.value(@intCast(row), 1));
+        try testing.expectEqualDeep(core.Value{ .integer = @intCast(row) }, table.value(@intCast(row), 1));
     }
 }
 
@@ -853,7 +843,7 @@ test "refuses a damaged cache" {
     const Case = struct {
         name: []const u8,
         damage: *const fn (std.Io.Dir) anyerror!void,
-        expected: TableError,
+        expected: core.TableError,
         message: []const u8,
         path: []const u8,
     };
@@ -862,84 +852,84 @@ test "refuses a damaged cache" {
         .{
             .name = "error_no_cache",
             .damage = removeCache,
-            .expected = TableError.NotFound,
+            .expected = core.TableError.NotFound,
             .message = "cache not found",
             .path = "sales.tabl",
         },
         .{
             .name = "error_no_meta",
             .damage = removeMeta,
-            .expected = TableError.Malformed,
+            .expected = core.TableError.Malformed,
             .message = "incomplete cache (meta.json is missing)",
             .path = "sales.tabl/meta.json",
         },
         .{
             .name = "error_not_a_cache",
             .damage = replaceFormat,
-            .expected = TableError.Unsupported,
+            .expected = core.TableError.Unsupported,
             .message = "not a tabl cache",
             .path = "sales.tabl/meta.json",
         },
         .{
             .name = "error_newer_version",
             .damage = replaceVersion,
-            .expected = TableError.Unsupported,
+            .expected = core.TableError.Unsupported,
             .message = "unsupported cache version (expected 1)",
             .path = "sales.tabl/meta.json",
         },
         .{
             .name = "error_missing_column_file",
             .damage = removeColumnFile,
-            .expected = TableError.Malformed,
+            .expected = core.TableError.Malformed,
             .message = "missing column file",
             .path = "sales.tabl/0.bytes",
         },
         .{
             .name = "error_missing_values",
             .damage = removeValues,
-            .expected = TableError.Malformed,
+            .expected = core.TableError.Malformed,
             .message = "missing column file",
             .path = "sales.tabl/1.values",
         },
         .{
             .name = "error_truncated_values",
             .damage = truncateValues,
-            .expected = TableError.Malformed,
+            .expected = core.TableError.Malformed,
             .message = "file size does not match meta.json",
             .path = "sales.tabl/1.values",
         },
         .{
             .name = "error_missing_empty_mask",
             .damage = removeEmptyMask,
-            .expected = TableError.Malformed,
+            .expected = core.TableError.Malformed,
             .message = "missing column file",
             .path = "sales.tabl/0.empty",
         },
         .{
             .name = "error_empty_mask_too_long",
             .damage = extendEmptyMask,
-            .expected = TableError.Malformed,
+            .expected = core.TableError.Malformed,
             .message = "empty mask size does not match meta.json",
             .path = "sales.tabl/1.empty",
         },
         .{
             .name = "error_truncated_ends",
             .damage = truncateEnds,
-            .expected = TableError.Malformed,
+            .expected = core.TableError.Malformed,
             .message = "file size does not match meta.json",
             .path = "sales.tabl/0.ends",
         },
         .{
             .name = "error_bytes_longer_than_meta",
             .damage = extendBytes,
-            .expected = TableError.Malformed,
+            .expected = core.TableError.Malformed,
             .message = "file size does not match meta.json",
             .path = "sales.tabl/0.bytes",
         },
         .{
             .name = "error_last_end_before_bytes_end",
             .damage = shortenLastEnd,
-            .expected = TableError.Malformed,
+            .expected = core.TableError.Malformed,
             .message = "value positions do not match the text size",
             .path = "sales.tabl/0.ends",
         },
@@ -963,7 +953,7 @@ test "refuses a damaged cache" {
             "sales.tabl",
         );
         defer cache.close();
-        var diagnostics: Diagnostics = .{};
+        var diagnostics: core.Diagnostics = .{};
 
         try testing.expectError(
             case.expected,
@@ -989,7 +979,7 @@ test "freshness" {
     const Case = struct {
         name: []const u8,
         change: ?[]const u8,
-        expected: Freshness,
+        expected: core.Freshness,
     };
 
     const cases = [_]Case{
@@ -1035,7 +1025,7 @@ test "freshness" {
             "sales.tabl",
         );
         defer cache.close();
-        var diagnostics: Diagnostics = .{};
+        var diagnostics: core.Diagnostics = .{};
 
         try testing.expectEqual(
             case.expected,

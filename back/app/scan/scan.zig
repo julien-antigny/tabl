@@ -1,9 +1,5 @@
 const std = @import("std");
-const Diagnostics = @import("../../core/diagnostic.zig").Diagnostics;
-const Row = @import("../../core/table/row.zig").Row;
-const Reader = @import("../../core/table/reader.zig").Reader;
-const MockReader = @import("../../core/table/reader_mock.zig").MockReader;
-const TableError = @import("../../core/table/errors.zig").TableError;
+const core = @import("../../core.zig");
 const errors = @import("errors.zig");
 const ScanError = errors.ScanError;
 
@@ -13,13 +9,13 @@ pub const Summary = struct {
 };
 
 pub const Scan = struct {
-    reader: Reader,
+    reader: core.Reader,
 
-    pub fn new(reader: Reader) Scan {
+    pub fn new(reader: core.Reader) Scan {
         return .{ .reader = reader };
     }
 
-    pub fn run(self: Scan, diagnostics: *Diagnostics) ScanError!Summary {
+    pub fn run(self: Scan, diagnostics: *core.Diagnostics) ScanError!Summary {
         const header = self.reader.header(diagnostics) catch |err| {
             return fail(err, diagnostics);
         };
@@ -42,7 +38,7 @@ pub const Scan = struct {
     }
 };
 
-fn fail(err: TableError, diagnostics: *Diagnostics) ScanError {
+fn fail(err: core.TableError, diagnostics: *core.Diagnostics) ScanError {
     diagnostics.push(.{
         .layer = .app,
         .kind = err,
@@ -56,7 +52,7 @@ test "run" {
     const Case = struct {
         name: []const u8,
         names: []const []const u8,
-        rows: []const Row,
+        rows: []const core.Row,
         expected: Summary,
     };
 
@@ -82,8 +78,8 @@ test "run" {
     for (cases) |case| {
         errdefer std.debug.print("case: {s}\n", .{case.name});
 
-        var mock: MockReader = .{ .names = case.names, .rows = case.rows };
-        var diagnostics: Diagnostics = .{};
+        var mock: core.MockReader = .{ .names = case.names, .rows = case.rows };
+        var diagnostics: core.Diagnostics = .{};
 
         const summary = try Scan.new(mock.reader()).run(&diagnostics);
 
@@ -93,12 +89,12 @@ test "run" {
 }
 
 test "run translates a reader failure and stacks its diagnostic" {
-    var mock: MockReader = .{
+    var mock: core.MockReader = .{
         .names = &.{"name"},
         .rows = &.{.{ .values = &.{.{ .text = "Alice" }} }},
         .failure = error.Malformed,
     };
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try std.testing.expectError(
         error.Malformed,

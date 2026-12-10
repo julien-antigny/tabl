@@ -1,9 +1,5 @@
 const std = @import("std");
-const Diagnostics = @import("../../../core/diagnostic.zig").Diagnostics;
-const Row = @import("../../../core/table/row.zig").Row;
-const RowReader = @import("../../../core/table/row_reader.zig").RowReader;
-const TableError = @import("../../../core/table/errors.zig").TableError;
-const Value = @import("../../../core/table/value.zig").Value;
+const core = @import("../../../core.zig");
 const Records = @import("records.zig").Records;
 const Record = @import("records.zig").Record;
 const Fields = @import("fields.zig").Fields;
@@ -25,7 +21,7 @@ pub const CsvRowReader = struct {
     names: []const []const u8,
     separator: Separator,
     records: Records,
-    values: std.ArrayList(Value) = .empty,
+    values: std.ArrayList(core.Value) = .empty,
     value_bytes: std.ArrayList(u8) = .empty,
     line: u64 = 0,
 
@@ -54,14 +50,14 @@ pub const CsvRowReader = struct {
         self.value_bytes = .empty;
     }
 
-    pub fn rowReader(self: *CsvRowReader) RowReader {
+    pub fn rowReader(self: *CsvRowReader) core.RowReader {
         return .{
             .ptr = self,
             .vtable = &.{ .next = next },
         };
     }
 
-    fn next(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!?Row {
+    fn next(ptr: *anyopaque, diagnostics: *core.Diagnostics) core.TableError!?core.Row {
         const self: *CsvRowReader = @ptrCast(@alignCast(ptr));
         return self.nextRow() catch |err| fail(
             err,
@@ -72,7 +68,7 @@ pub const CsvRowReader = struct {
         );
     }
 
-    fn nextRow(self: *CsvRowReader) !?Row {
+    fn nextRow(self: *CsvRowReader) !?core.Row {
         const record = try self.nextRecord() orelse return null;
 
         try self.splitValues(record.text);
@@ -125,7 +121,7 @@ pub fn textOf(field: Field, bytes: *std.ArrayList(u8)) []const u8 {
     return bytes.items[start..];
 }
 
-fn valueOf(field: Field, bytes: *std.ArrayList(u8)) Value {
+fn valueOf(field: Field, bytes: *std.ArrayList(u8)) core.Value {
     if (!field.quoted and field.text.len == 0) return .empty;
     return .{ .text = textOf(field, bytes) };
 }
@@ -144,7 +140,7 @@ test "next" {
     const Case = struct {
         name: []const u8,
         bytes: []const u8,
-        expected_rows: []const []const Value,
+        expected_rows: []const []const core.Value,
     };
 
     const cases = [_]Case{
@@ -182,7 +178,7 @@ test "next" {
 
         var row_reader = rowReaderOf(&.{ "a", "b" }, case.bytes);
         defer row_reader.deinit();
-        var diagnostics: Diagnostics = .{};
+        var diagnostics: core.Diagnostics = .{};
 
         for (case.expected_rows) |expected| {
             const row = (try row_reader.rowReader().next(&diagnostics)).?;
@@ -195,7 +191,7 @@ test "next" {
 test "next fails on a wrong number of values" {
     var row_reader = rowReaderOf(&.{ "a", "b" }, "1,2\n1,2,3\n");
     defer row_reader.deinit();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     _ = try row_reader.rowReader().next(&diagnostics);
     try std.testing.expectError(

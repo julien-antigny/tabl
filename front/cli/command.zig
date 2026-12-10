@@ -17,7 +17,7 @@ pub const PageCommand = struct {
     csv_path: []const u8,
     first_row: u64,
     limit: u32,
-    options: tabl.ImportOptions = .{},
+    options: tabl.infra.ImportOptions = .{},
 };
 
 pub const PreviewCommand = struct {
@@ -91,8 +91,8 @@ pub fn messageOf(err: CliError) []const u8 {
 
 /// Reads the import options that follow the arguments of a command,
 /// in any order.
-fn parseImportOptions(args: []const [:0]const u8) CliError!tabl.ImportOptions {
-    var options: tabl.ImportOptions = .{};
+fn parseImportOptions(args: []const [:0]const u8) CliError!tabl.infra.ImportOptions {
+    var options: tabl.infra.ImportOptions = .{};
     var index: usize = 0;
     while (index < args.len) : (index += 1) {
         const option = args[index];

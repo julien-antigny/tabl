@@ -1,8 +1,8 @@
 const std = @import("std");
 const tabl = @import("tabl");
 
-const Value = tabl.Value;
-const Row = tabl.Row;
+const Value = tabl.core.Value;
+const Row = tabl.core.Row;
 
 /// A longer value is cut and ends with `…`: one long text would otherwise
 /// push every other column out of the screen.
@@ -46,7 +46,7 @@ pub fn writeValue(out: *std.Io.Writer, value: Value) std.Io.Writer.Error!void {
         .integer => |integer| try out.print("{d}", .{integer}),
         .decimal => |decimal| try out.print("{d}", .{decimal}),
         .boolean => |boolean| try out.print("{}", .{boolean}),
-        .date => |days| try writeDate(out, tabl.CalendarDate.fromDays(days)),
+        .date => |days| try writeDate(out, tabl.core.CalendarDate.fromDays(days)),
     }
 }
 
@@ -54,7 +54,7 @@ pub fn writeValue(out: *std.Io.Writer, value: Value) std.Io.Writer.Error!void {
 /// in a damaged cache, is written as is.
 fn writeDate(
     out: *std.Io.Writer,
-    date: tabl.CalendarDate,
+    date: tabl.core.CalendarDate,
 ) std.Io.Writer.Error!void {
     if (std.math.cast(u16, date.year)) |year| {
         if (year >= 1 and year <= 9999) {

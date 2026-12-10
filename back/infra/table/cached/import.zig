@@ -1,22 +1,6 @@
 const std = @import("std");
-const Diagnostics = @import("../../../core/diagnostic.zig").Diagnostics;
-const max_message_len = @import("../../../core/diagnostic.zig").max_message_len;
-const Row = @import("../../../core/table/row.zig").Row;
-const Value = @import("../../../core/table/value.zig").Value;
-const Reader = @import("../../../core/table/reader.zig").Reader;
-const RowReader = @import("../../../core/table/row_reader.zig").RowReader;
-const RowWriter = @import("../../../core/table/row_writer.zig").RowWriter;
-const Writer = @import("../../../core/table/writer.zig").Writer;
-const MockReader = @import("../../../core/table/reader_mock.zig").MockReader;
-const MockWriter = @import("../../../core/table/writer_mock.zig").MockWriter;
-const TableError = @import("../../../core/table/errors.zig").TableError;
+const core = @import("../../../core.zig");
 const ImportError = @import("errors.zig").ImportError;
-const Header = @import("../../../core/table/header.zig").Header;
-const ColumnType = @import("../../../core/table/type/type.zig").ColumnType;
-const DecimalMark = @import("../../../core/table/type/type.zig").DecimalMark;
-const Candidates = @import("../../../core/table/type/inference.zig").Candidates;
-const TypeInference = @import("../../../core/table/type/inference.zig").TypeInference;
-const convert = @import("../../../core/table/type/convert.zig").convert;
 
 pub const Summary = struct {
     rows: u64,
@@ -25,7 +9,7 @@ pub const Summary = struct {
 
 pub const ImportOptions = struct {
     /// The one used by the decimals of the whole source.
-    decimal_mark: DecimalMark = .point,
+    decimal_mark: core.DecimalMark = .point,
     /// How many rows the types are inferred from: null reads every row.
     /// A value after the sample that does not fit its type stops the import.
     sample_rows: ?u64 = null,
@@ -37,11 +21,11 @@ pub const ImportOptions = struct {
 };
 
 pub const Import = struct {
-    reader: Reader,
-    writer: Writer,
+    reader: core.Reader,
+    writer: core.Writer,
     options: ImportOptions,
 
-    pub fn new(reader: Reader, writer: Writer, options: ImportOptions) Import {
+    pub fn new(reader: core.Reader, writer: core.Writer, options: ImportOptions) Import {
         return .{ .reader = reader, .writer = writer, .options = options };
     }
 
@@ -53,7 +37,7 @@ pub const Import = struct {
         self: Import,
         io: std.Io,
         allocator: std.mem.Allocator,
-        diagnostics: *Diagnostics,
+        diagnostics: *core.Diagnostics,
     ) ImportError!Summary {
         return self.importTable(io, allocator, diagnostics) catch |err|
             fail(err, diagnostics);
@@ -63,11 +47,11 @@ pub const Import = struct {
         self: Import,
         io: std.Io,
         allocator: std.mem.Allocator,
-        diagnostics: *Diagnostics,
+        diagnostics: *core.Diagnostics,
     ) ImportError!Summary {
         const header = try self.reader.header(diagnostics);
 
-        const types = try allocator.alloc(ColumnType, header.names.len);
+        const types = try allocator.alloc(core.ColumnType, header.names.len);
         defer allocator.free(types);
         try self.inferTypes(io, allocator, types, diagnostics);
 
@@ -89,8 +73,8 @@ pub const Import = struct {
         self: Import,
         io: std.Io,
         allocator: std.mem.Allocator,
-        types: []ColumnType,
-        diagnostics: *Diagnostics,
+        types: []core.ColumnType,
+        diagnostics: *core.Diagnostics,
     ) ImportError!void {
         const count = if (self.options.sample_rows == null)
             self.options.threads
@@ -108,7 +92,7 @@ pub const Import = struct {
             std.atomic.cache_line,
         );
         const candidates = try allocator.alignedAlloc(
-            Candidates,
+            core.Candidates,
             .fromByteUnits(std.atomic.cache_line),
             row_readers.len * stride,
         );
@@ -154,9 +138,9 @@ pub const Import = struct {
         self: Import,
         io: std.Io,
         allocator: std.mem.Allocator,
-        header: Header,
-        types: []const ColumnType,
-        diagnostics: *Diagnostics,
+        header: core.Header,
+        types: []const core.ColumnType,
+        diagnostics: *core.Diagnostics,
     ) ImportError!u64 {
         const size = try self.reader.size(diagnostics);
         const count = @max(
@@ -195,7 +179,7 @@ pub const Import = struct {
             std.atomic.cache_line,
         );
         const values = try allocator.alignedAlloc(
-            Value,
+            core.Value,
             .fromByteUnits(std.atomic.cache_line),
             threads * stride,
         );
@@ -249,9 +233,9 @@ fn sum(values: []const u64) u64 {
 
 /// What the copy tasks share. Each part is taken by a single task.
 const Parts = struct {
-    row_readers: []const RowReader,
-    types: []const ColumnType,
-    decimal_mark: DecimalMark,
+    row_readers: []const core.RowReader,
+    types: []const core.ColumnType,
+    decimal_mark: core.DecimalMark,
     /// The next part to take.
     next: std.atomic.Value(usize) = .init(0),
     /// The first part that failed: the parts after it are not taken anymore,
@@ -266,14 +250,14 @@ const Parts = struct {
 /// then writes them with its own row writer.
 const CopyTask = struct {
     parts: *Parts,
-    row_writer: RowWriter,
-    values: []Value,
-    diagnostics: Diagnostics = .{},
+    row_writer: core.RowWriter,
+    values: []core.Value,
+    diagnostics: core.Diagnostics = .{},
     failure: ?Failure = null,
     /// Set when the failure is `TypeMismatch`.
     mismatch: Mismatch = undefined,
 
-    const CopyError = TableError || error{TypeMismatch};
+    const CopyError = core.TableError || error{TypeMismatch};
 
     const Failure = struct {
         part: usize,
@@ -314,7 +298,7 @@ const CopyTask = struct {
                 self.values,
                 0..,
             ) |value, column_type, *converted, column| {
-                converted.* = convert(
+                converted.* = core.convert(
                     value,
                     column_type,
                     parts.decimal_mark,
@@ -341,11 +325,11 @@ const CopyTask = struct {
 /// One part of the inference, run on its own thread:
 /// it only touches its own fields.
 const InferTask = struct {
-    row_reader: RowReader align(std.atomic.cache_line),
-    inference: TypeInference,
+    row_reader: core.RowReader align(std.atomic.cache_line),
+    inference: core.TypeInference,
     sample_rows: u64,
-    diagnostics: Diagnostics = .{},
-    failure: ?TableError = null,
+    diagnostics: core.Diagnostics = .{},
+    failure: ?core.TableError = null,
 
     fn run(self: *InferTask) void {
         var rows: u64 = 0;
@@ -365,10 +349,10 @@ fn mismatch(
     row: u64,
     name: []const u8,
     text: []const u8,
-    column_type: ColumnType,
-    diagnostics: *Diagnostics,
+    column_type: core.ColumnType,
+    diagnostics: *core.Diagnostics,
 ) ImportError {
-    var buffer: [max_message_len]u8 = undefined;
+    var buffer: [core.diagnostic.max_message_len]u8 = undefined;
     const message = std.fmt.bufPrint(
         &buffer,
         "row {d}, column \"{s}\": \"{s}\" is not of type {t}, inferred from the sample",
@@ -382,7 +366,7 @@ fn mismatch(
     return error.TypeMismatch;
 }
 
-fn fail(err: ImportError, diagnostics: *Diagnostics) ImportError {
+fn fail(err: ImportError, diagnostics: *core.Diagnostics) ImportError {
     diagnostics.push(.{
         .layer = .infra,
         .kind = err,
@@ -393,16 +377,16 @@ fn fail(err: ImportError, diagnostics: *Diagnostics) ImportError {
 }
 
 test "run copies every row" {
-    var reader: MockReader = .{
+    var reader: core.MockReader = .{
         .names = &.{ "name", "city" },
         .rows = &.{
             .{ .values = &.{ .{ .text = "Alice" }, .{ .text = "Paris" } } },
             .{ .values = &.{ .{ .text = "Bob" }, .empty } },
         },
     };
-    var writer: MockWriter = .new(std.testing.allocator);
+    var writer: core.MockWriter = .new(std.testing.allocator);
     defer writer.deinit();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     const summary = try Import.new(reader.reader(), writer.writer(), .{}).run(
         std.testing.io,
@@ -414,13 +398,13 @@ test "run copies every row" {
     try std.testing.expectEqual(0, diagnostics.size);
     try std.testing.expectEqualStrings("city", writer.names[1]);
     try std.testing.expectEqual(2, (try writer.rows()).len);
-    try std.testing.expectEqualDeep(Value{ .text = "Bob" }, (try writer.rows())[1][0]);
-    try std.testing.expectEqualDeep(Value.empty, (try writer.rows())[1][1]);
+    try std.testing.expectEqualDeep(core.Value{ .text = "Bob" }, (try writer.rows())[1][0]);
+    try std.testing.expectEqualDeep(core.Value.empty, (try writer.rows())[1][1]);
     try std.testing.expect(writer.finished);
 }
 
 test "run converts the values to the inferred types" {
-    var reader: MockReader = .{
+    var reader: core.MockReader = .{
         .names = &.{ "id", "city", "day" },
         .rows = &.{
             .{
@@ -433,9 +417,9 @@ test "run converts the values to the inferred types" {
             .{ .values = &.{ .{ .text = "2" }, .empty, .empty } },
         },
     };
-    var writer: MockWriter = .new(std.testing.allocator);
+    var writer: core.MockWriter = .new(std.testing.allocator);
     defer writer.deinit();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     _ = try Import.new(reader.reader(), writer.writer(), .{}).run(
         std.testing.io,
@@ -444,30 +428,30 @@ test "run converts the values to the inferred types" {
     );
 
     try std.testing.expectEqualDeep(
-        &[_]ColumnType{ .integer, .text, .{ .date = .day_month_year_slash } },
+        &[_]core.ColumnType{ .integer, .text, .{ .date = .day_month_year_slash } },
         writer.types,
     );
     try std.testing.expectEqualDeep(
-        &[_]Value{ .{ .integer = 1 }, .{ .text = "Paris" }, .{ .date = 1 } },
+        &[_]core.Value{ .{ .integer = 1 }, .{ .text = "Paris" }, .{ .date = 1 } },
         (try writer.rows())[0],
     );
     try std.testing.expectEqualDeep(
-        &[_]Value{ .{ .integer = 2 }, .empty, .empty },
+        &[_]core.Value{ .{ .integer = 2 }, .empty, .empty },
         (try writer.rows())[1],
     );
 }
 
 test "run reads decimals with a comma" {
-    var reader: MockReader = .{
+    var reader: core.MockReader = .{
         .names = &.{ "price", "code" },
         .rows = &.{
             .{ .values = &.{ .{ .text = "1,5" }, .{ .text = "1.5" } } },
             .{ .values = &.{ .{ .text = "2" }, .{ .text = "2" } } },
         },
     };
-    var writer: MockWriter = .new(std.testing.allocator);
+    var writer: core.MockWriter = .new(std.testing.allocator);
     defer writer.deinit();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     _ = try Import.new(
         reader.reader(),
@@ -480,30 +464,30 @@ test "run reads decimals with a comma" {
     );
 
     try std.testing.expectEqualDeep(
-        &[_]ColumnType{ .decimal, .text },
+        &[_]core.ColumnType{ .decimal, .text },
         writer.types,
     );
     try std.testing.expectEqualDeep(
-        &[_]Value{ .{ .decimal = 1.5 }, .{ .text = "1.5" } },
+        &[_]core.Value{ .{ .decimal = 1.5 }, .{ .text = "1.5" } },
         (try writer.rows())[0],
     );
     try std.testing.expectEqualDeep(
-        &[_]Value{ .{ .decimal = 2 }, .{ .text = "2" } },
+        &[_]core.Value{ .{ .decimal = 2 }, .{ .text = "2" } },
         (try writer.rows())[1],
     );
 }
 
 test "run infers the types from the sample only" {
-    var reader: MockReader = .{
+    var reader: core.MockReader = .{
         .names = &.{ "id", "note" },
         .rows = &.{
             .{ .values = &.{ .{ .text = "1" }, .empty } },
             .{ .values = &.{ .{ .text = "2" }, .{ .text = "3" } } },
         },
     };
-    var writer: MockWriter = .new(std.testing.allocator);
+    var writer: core.MockWriter = .new(std.testing.allocator);
     defer writer.deinit();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     const summary = try Import.new(
         reader.reader(),
@@ -518,26 +502,26 @@ test "run infers the types from the sample only" {
 
     try std.testing.expectEqual(2, summary.rows);
     try std.testing.expectEqualDeep(
-        &[_]ColumnType{ .integer, .text },
+        &[_]core.ColumnType{ .integer, .text },
         writer.types,
     );
     try std.testing.expectEqualDeep(
-        &[_]Value{ .{ .integer = 2 }, .{ .text = "3" } },
+        &[_]core.Value{ .{ .integer = 2 }, .{ .text = "3" } },
         (try writer.rows())[1],
     );
 }
 
 test "run stops on a value that does not fit the sample" {
-    var reader: MockReader = .{
+    var reader: core.MockReader = .{
         .names = &.{"age"},
         .rows = &.{
             .{ .values = &.{.{ .text = "31" }} },
             .{ .values = &.{.{ .text = "N/A" }} },
         },
     };
-    var writer: MockWriter = .new(std.testing.allocator);
+    var writer: core.MockWriter = .new(std.testing.allocator);
     defer writer.deinit();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try std.testing.expectError(
         error.TypeMismatch,
@@ -557,46 +541,46 @@ test "run stops on a value that does not fit the sample" {
 }
 
 test "run infers the types on every part" {
-    const rows = [_]Row{
+    const rows = [_]core.Row{
         .{ .values = &.{.{ .text = "1" }} },
         .{ .values = &.{.{ .text = "2.5" }} },
         .{ .values = &.{.{ .text = "3" }} },
     };
-    var reader: MockReader = .{
+    var reader: core.MockReader = .{
         .names = &.{"price"},
         .rows = &rows,
         .parts = &.{ rows[0..1], rows[1..] },
     };
-    var writer: MockWriter = .new(std.testing.allocator);
+    var writer: core.MockWriter = .new(std.testing.allocator);
     defer writer.deinit();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     _ = try Import.new(reader.reader(), writer.writer(), .{ .threads = 2 })
         .run(std.testing.io, std.testing.allocator, &diagnostics);
 
-    try std.testing.expectEqualDeep(&[_]ColumnType{.decimal}, writer.types);
+    try std.testing.expectEqualDeep(&[_]core.ColumnType{.decimal}, writer.types);
     try std.testing.expectEqual(3, (try writer.rows()).len);
     try std.testing.expectEqualDeep(
-        &[_]Value{.{ .decimal = 1 }},
+        &[_]core.Value{.{ .decimal = 1 }},
         (try writer.rows())[0],
     );
 }
 
 test "run writes one block for each part of block_size bytes" {
-    const rows = [_]Row{
+    const rows = [_]core.Row{
         .{ .values = &.{.{ .text = "1" }} },
         .{ .values = &.{.{ .text = "2" }} },
         .{ .values = &.{.{ .text = "3" }} },
     };
-    var reader: MockReader = .{
+    var reader: core.MockReader = .{
         .names = &.{"id"},
         .rows = &rows,
         .parts = &.{ rows[0..1], rows[1..] },
         .bytes = 20,
     };
-    var writer: MockWriter = .new(std.testing.allocator);
+    var writer: core.MockWriter = .new(std.testing.allocator);
     defer writer.deinit();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     const summary = try Import.new(
         reader.reader(),
@@ -612,25 +596,25 @@ test "run writes one block for each part of block_size bytes" {
     try std.testing.expectEqual(1, writer.blocks.items[1].part);
     try std.testing.expectEqual(2, writer.blocks.items[1].rows.len);
     try std.testing.expectEqualDeep(
-        &[_]Value{.{ .integer = 3 }},
+        &[_]core.Value{.{ .integer = 3 }},
         (try writer.rows())[2],
     );
 }
 
 test "run reports the failure of a part" {
-    const rows = [_]Row{
+    const rows = [_]core.Row{
         .{ .values = &.{.{ .text = "a" }} },
         .{ .values = &.{.{ .text = "b" }} },
     };
-    var reader: MockReader = .{
+    var reader: core.MockReader = .{
         .names = &.{"name"},
         .rows = &rows,
         .parts = &.{ rows[0..1], rows[1..] },
         .failure = error.Malformed,
     };
-    var writer: MockWriter = .new(std.testing.allocator);
+    var writer: core.MockWriter = .new(std.testing.allocator);
     defer writer.deinit();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try std.testing.expectError(
         error.Malformed,
@@ -648,9 +632,9 @@ test "run reports the failure of a part" {
 test "run stops on a failure and does not finish" {
     const Case = struct {
         name: []const u8,
-        reader_failure: ?TableError,
-        writer_failure: ?MockWriter.Failure,
-        expected: TableError,
+        reader_failure: ?core.TableError,
+        writer_failure: ?core.MockWriter.Failure,
+        expected: core.TableError,
         written_rows: usize,
     };
 
@@ -702,15 +686,15 @@ test "run stops on a failure and does not finish" {
     for (cases) |case| {
         errdefer std.debug.print("case: {s}\n", .{case.name});
 
-        var reader: MockReader = .{
+        var reader: core.MockReader = .{
             .names = &.{"name"},
             .rows = &.{.{ .values = &.{.{ .text = "Alice" }} }},
             .failure = case.reader_failure,
         };
-        var writer: MockWriter = .new(std.testing.allocator);
+        var writer: core.MockWriter = .new(std.testing.allocator);
         defer writer.deinit();
         writer.failure = case.writer_failure;
-        var diagnostics: Diagnostics = .{};
+        var diagnostics: core.Diagnostics = .{};
 
         try std.testing.expectError(
             case.expected,
@@ -731,7 +715,7 @@ test "run stops on a failure and does not finish" {
 }
 
 test "run copies the parts on several threads" {
-    const rows = [_]Row{
+    const rows = [_]core.Row{
         .{ .values = &.{.{ .text = "1" }} },
         .{ .values = &.{.{ .text = "2" }} },
         .{ .values = &.{.{ .text = "3" }} },
@@ -739,15 +723,15 @@ test "run copies the parts on several threads" {
         .{ .values = &.{.{ .text = "5" }} },
         .{ .values = &.{.{ .text = "6" }} },
     };
-    var reader: MockReader = .{
+    var reader: core.MockReader = .{
         .names = &.{"id"},
         .rows = &rows,
         .parts = &.{ rows[0..1], rows[1..3], rows[3..3], rows[3..5], rows[5..] },
         .bytes = 50,
     };
-    var writer: MockWriter = .new(std.testing.allocator);
+    var writer: core.MockWriter = .new(std.testing.allocator);
     defer writer.deinit();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     const summary = try Import.new(
         reader.reader(),
@@ -763,7 +747,7 @@ test "run copies the parts on several threads" {
     for (written, 1..) |values, id| {
         errdefer std.debug.print("id: {d}\n", .{id});
         try std.testing.expectEqualDeep(
-            &[_]Value{.{ .integer = @intCast(id) }},
+            &[_]core.Value{.{ .integer = @intCast(id) }},
             values,
         );
     }
@@ -773,19 +757,19 @@ test "run copies the parts on several threads" {
 test "run reports the first mismatch of the source, with its row" {
     const Case = struct {
         name: []const u8,
-        rows: []const Row,
-        parts: []const []const Row,
+        rows: []const core.Row,
+        parts: []const []const core.Row,
         expected: []const u8,
     };
 
-    const one = [_]Row{
+    const one = [_]core.Row{
         .{ .values = &.{.{ .text = "1" }} },
         .{ .values = &.{.{ .text = "2" }} },
         .{ .values = &.{.{ .text = "3" }} },
         .{ .values = &.{.{ .text = "4" }} },
         .{ .values = &.{.{ .text = "x" }} },
     };
-    const two = [_]Row{
+    const two = [_]core.Row{
         .{ .values = &.{.{ .text = "1" }} },
         .{ .values = &.{.{ .text = "2" }} },
         .{ .values = &.{.{ .text = "x" }} },
@@ -811,15 +795,15 @@ test "run reports the first mismatch of the source, with its row" {
     for (cases) |case| {
         errdefer std.debug.print("case: {s}\n", .{case.name});
 
-        var reader: MockReader = .{
+        var reader: core.MockReader = .{
             .names = &.{"id"},
             .rows = case.rows,
             .parts = case.parts,
             .bytes = 10 * case.parts.len,
         };
-        var writer: MockWriter = .new(std.testing.allocator);
+        var writer: core.MockWriter = .new(std.testing.allocator);
         defer writer.deinit();
-        var diagnostics: Diagnostics = .{};
+        var diagnostics: core.Diagnostics = .{};
 
         try std.testing.expectError(
             error.TypeMismatch,

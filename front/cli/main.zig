@@ -41,7 +41,7 @@ pub fn main(init: std.process.Init) !void {
         std.process.exit(2);
     };
 
-    var diagnostics: tabl.diagnostic.Diagnostics = .{};
+    var diagnostics: tabl.core.diagnostic.Diagnostics = .{};
     const result = switch (current) {
         .scan => |scan| run.scan(init, scan, out, &diagnostics),
         .page => |page| run.page(init, page, out, err_out, &diagnostics),

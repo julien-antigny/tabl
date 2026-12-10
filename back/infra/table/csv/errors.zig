@@ -1,6 +1,5 @@
 const std = @import("std");
-const Diagnostics = @import("../../../core/diagnostic.zig").Diagnostics;
-const TableError = @import("../../../core/table/errors.zig").TableError;
+const core = @import("../../../core.zig");
 
 pub const CsvError = error{
     UnterminatedQuote,
@@ -22,8 +21,8 @@ pub fn fail(
     path: []const u8,
     line: u64,
     count: ValueCount,
-    diagnostics: *Diagnostics,
-) TableError {
+    diagnostics: *core.Diagnostics,
+) core.TableError {
     var buffer: [128]u8 = undefined;
     const table_error = translate(err);
     diagnostics.push(.{
@@ -38,7 +37,7 @@ pub fn fail(
     return table_error;
 }
 
-fn translate(err: anyerror) TableError {
+fn translate(err: anyerror) core.TableError {
     return switch (err) {
         error.FileNotFound => error.NotFound,
         error.OutOfMemory => error.OutOfMemory,

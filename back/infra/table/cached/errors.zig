@@ -1,6 +1,6 @@
 const std = @import("std");
-const TableError = @import("../../../core/table/errors.zig").TableError;
+const core = @import("../../../core.zig");
 
-pub const ImportError = TableError || std.Io.Cancelable || error{
+pub const ImportError = core.TableError || std.Io.Cancelable || error{
     TypeMismatch,
 };

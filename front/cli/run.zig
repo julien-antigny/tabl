@@ -8,7 +8,7 @@ const PreviewCommand = @import("command.zig").PreviewCommand;
 const CacheListCommand = @import("command.zig").CacheListCommand;
 const CacheDeleteCommand = @import("command.zig").CacheDeleteCommand;
 
-const Diagnostics = tabl.diagnostic.Diagnostics;
+const Diagnostics = tabl.core.diagnostic.Diagnostics;
 
 pub fn scan(
     init: std.process.Init,
@@ -16,7 +16,7 @@ pub fn scan(
     out: *std.Io.Writer,
     diagnostics: *Diagnostics,
 ) !void {
-    var csv = tabl.CsvReader.new(
+    var csv = tabl.infra.CsvReader.new(
         init.io,
         init.gpa,
         std.Io.Dir.cwd(),
@@ -24,7 +24,7 @@ pub fn scan(
     );
     defer csv.close();
 
-    const summary = try tabl.Scan.new(csv.reader()).run(diagnostics);
+    const summary = try tabl.app.Scan.new(csv.reader()).run(diagnostics);
     try out.print(
         "{d} rows, {d} columns\n",
         .{ summary.rows, summary.columns },
@@ -45,7 +45,7 @@ pub fn page(
     var options = command.options;
     options.threads = std.Thread.getCpuCount() catch 1;
 
-    var cached = tabl.CachedTable.new(
+    var cached = tabl.infra.CachedTable.new(
         init.io,
         init.gpa,
         folder,
@@ -57,7 +57,7 @@ pub fn page(
 
     // Imports the file on the first call, or after it has changed.
     const start: std.Io.Timestamp = .now(init.io, .awake);
-    const result = try tabl.Page.new(cached.table()).run(
+    const result = try tabl.app.Page.new(cached.table()).run(
         command.first_row,
         command.limit,
         init.gpa,
@@ -135,8 +135,8 @@ pub fn listCaches(
     var folder = try openCaches(init);
     defer folder.close(init.io);
 
-    var repository = tabl.TablCacheRepository.new(init.io, init.gpa, folder);
-    const result = try tabl.Caches.new(repository.repository()).list(
+    var repository = tabl.infra.TablCacheRepository.new(init.io, init.gpa, folder);
+    const result = try tabl.app.Caches.new(repository.repository()).list(
         init.gpa,
         diagnostics,
     );
@@ -144,7 +144,7 @@ pub fn listCaches(
 
     // Every cache is shown, so that any of them can be deleted by its id:
     // the usable ones first, then the ones that will never be.
-    const states = [_]struct { tabl.CacheState, []const u8 }{
+    const states = [_]struct { tabl.core.CacheState, []const u8 }{
         .{ .ok, "ok" },
         .{ .invalid_version, "invalid version" },
         .{ .corrupted, "corrupted" },
@@ -217,8 +217,8 @@ pub fn deleteCache(
     var folder = try openCaches(init);
     defer folder.close(init.io);
 
-    var repository = tabl.TablCacheRepository.new(init.io, init.gpa, folder);
-    try tabl.Caches.new(repository.repository()).delete(command.id, diagnostics);
+    var repository = tabl.infra.TablCacheRepository.new(init.io, init.gpa, folder);
+    try tabl.app.Caches.new(repository.repository()).delete(command.id, diagnostics);
     try err_out.print("deleted {s}\n", .{command.id});
 }
 
@@ -228,7 +228,7 @@ pub fn preview(
     out: *std.Io.Writer,
     diagnostics: *Diagnostics,
 ) !void {
-    var reader = tabl.CsvReader.new(
+    var reader = tabl.infra.CsvReader.new(
         init.io,
         init.gpa,
         std.Io.Dir.cwd(),
@@ -236,7 +236,7 @@ pub fn preview(
     );
     defer reader.close();
 
-    const result = try tabl.Preview.new(reader.reader()).run(
+    const result = try tabl.app.Preview.new(reader.reader()).run(
         command.size,
         init.gpa,
         diagnostics,
@@ -253,7 +253,7 @@ fn printRows(
     init: std.process.Init,
     out: *std.Io.Writer,
     names: []const []const u8,
-    rows: []const tabl.Row,
+    rows: []const tabl.core.Row,
     first_row: u64,
 ) !usize {
     const stdout: std.Io.File = .stdout();
@@ -343,7 +343,7 @@ fn printNames(out: *std.Io.Writer, names: []const []const u8) !void {
     try out.writeByte('\n');
 }
 
-fn printValues(out: *std.Io.Writer, values: []const tabl.Value) !void {
+fn printValues(out: *std.Io.Writer, values: []const tabl.core.Value) !void {
     for (values, 0..) |value, index| {
         if (index > 0) try out.writeByte('\t');
         try grid.writeValue(out, value);

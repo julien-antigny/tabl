@@ -3,7 +3,7 @@ const dvui = @import("dvui");
 const tabl = @import("tabl");
 const style = @import("style.zig");
 
-pub fn draw(result: tabl.PreviewResult, version: usize) void {
+pub fn draw(result: tabl.app.PreviewResult, version: usize) void {
     const cell_opts = style.cellOptions();
 
     var grid = dvui.grid(@src(), .{
@@ -28,7 +28,7 @@ pub fn draw(result: tabl.PreviewResult, version: usize) void {
     }
 }
 
-fn valueLabel(value: tabl.Value) void {
+fn valueLabel(value: tabl.core.Value) void {
     switch (value) {
         .empty => {},
         .text => |text| dvui.label(@src(), "{s}", .{text}, style.value_label),
@@ -36,7 +36,7 @@ fn valueLabel(value: tabl.Value) void {
         .decimal => |n| dvui.label(@src(), "{d}", .{n}, style.number_label),
         .boolean => |b| dvui.label(@src(), "{}", .{b}, style.value_label),
         .date => |days| {
-            const date = tabl.CalendarDate.fromDays(days);
+            const date = tabl.core.CalendarDate.fromDays(days);
             dvui.label(
                 @src(),
                 "{d}-{d:0>2}-{d:0>2}",
