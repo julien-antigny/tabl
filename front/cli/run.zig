@@ -278,9 +278,9 @@ fn printColumns(
     rows: []const [count][]const u8,
 ) !void {
     var widths: [count]usize = undefined;
-    for (&widths, names) |*width, name| width.* = charCount(name);
+    for (&widths, names) |*width, name| width.* = getNbChars(name);
     for (rows) |row| {
-        for (&widths, row) |*width, text| width.* = @max(width.*, charCount(text));
+        for (&widths, row) |*width, text| width.* = @max(width.*, getNbChars(text));
     }
 
     try printLine(out, count, widths, right_aligned, names);
@@ -296,7 +296,7 @@ fn printLine(
 ) !void {
     for (texts, widths, right_aligned, 0..) |text, width, right, index| {
         if (index > 0) try out.writeAll("  ");
-        const padding = width - charCount(text);
+        const padding = width - getNbChars(text);
         if (right) try out.splatByteAll(' ', padding);
         try out.writeAll(text);
         // No spaces at the end of the line.
@@ -307,7 +307,7 @@ fn printLine(
 
 /// The characters of a UTF-8 text: its bytes, but the ones that continue
 /// a character.
-fn charCount(text: []const u8) usize {
+fn getNbChars(text: []const u8) usize {
     var total: usize = 0;
     for (text) |byte| {
         if (byte & 0xC0 != 0x80) total += 1;
