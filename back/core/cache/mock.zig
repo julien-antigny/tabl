@@ -11,6 +11,9 @@ pub const MockCacheRepository = struct {
     /// The id given to the last `delete` that succeeded: a test checks
     /// that the right cache was asked for.
     deleted: ?[]const u8 = null,
+    /// How many `delete` succeeded: a test of a loop counts them, since
+    /// `deleted` may point to memory the caller has already freed.
+    nb_deleted: usize = 0,
 
     pub fn repository(self: *MockCacheRepository) CacheRepository {
         return .{
@@ -55,6 +58,7 @@ pub const MockCacheRepository = struct {
         for (self.caches) |cache| {
             if (!std.mem.eql(u8, cache.id, id)) continue;
             self.deleted = id;
+            self.nb_deleted += 1;
             return;
         }
         diagnostics.push(.{
