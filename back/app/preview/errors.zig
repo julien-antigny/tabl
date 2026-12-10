@@ -1,3 +1,3 @@
-const TableError = @import("../../core/table/errors.zig").TableError;
+const core = @import("../../core.zig");
 
-pub const PreviewError = TableError;
+pub const PreviewError = core.TableError;

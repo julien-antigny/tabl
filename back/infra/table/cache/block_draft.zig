@@ -1,6 +1,5 @@
 const std = @import("std");
-const Type = @import("../../../core/table/type/type.zig").Type;
-const Value = @import("../../../core/table/value.zig").Value;
+const core = @import("../../../core.zig");
 const meta = @import("meta.zig");
 
 /// The rows of one block, encoded in memory exactly as in the column files.
@@ -14,7 +13,7 @@ pub const BlockDraft = struct {
     /// Past this text size, the ends of a column switch to 64 bits.
     narrow_limit: u64 = std.math.maxInt(u32),
 
-    pub fn new(allocator: std.mem.Allocator, types: []const Type) !BlockDraft {
+    pub fn new(allocator: std.mem.Allocator, types: []const core.Type) !BlockDraft {
         const columns = try allocator.alignedAlloc(
             ColumnDraft,
             .fromByteUnits(std.atomic.cache_line),
@@ -39,7 +38,7 @@ pub const BlockDraft = struct {
     }
 
     /// Appends one row: one value per column, of the column type or `.empty`.
-    pub fn append(self: *BlockDraft, values: []const Value) !void {
+    pub fn append(self: *BlockDraft, values: []const core.Value) !void {
         if (self.rows == std.math.maxInt(u32)) return error.TooManyRows;
         for (self.columns, values) |*column, value| {
             try column.append(
@@ -97,7 +96,7 @@ pub const ColumnDraft = struct {
         self: *ColumnDraft,
         allocator: std.mem.Allocator,
         row: u32,
-        value: Value,
+        value: core.Value,
         narrow_limit: u64,
     ) !void {
         try self.appendEmptyBit(allocator, row, value == .empty);
@@ -143,7 +142,7 @@ pub const ValuesDraft = struct {
     fn append(
         self: *ValuesDraft,
         allocator: std.mem.Allocator,
-        value: Value,
+        value: core.Value,
     ) !void {
         const slot = try self.bytes.addManyAsSlice(allocator, self.width);
         switch (value) {
@@ -184,7 +183,7 @@ pub const TextDraft = struct {
     fn append(
         self: *TextDraft,
         allocator: std.mem.Allocator,
-        value: Value,
+        value: core.Value,
         narrow_limit: u64,
     ) !void {
         const text = switch (value) {
@@ -234,7 +233,7 @@ pub const TextDraft = struct {
 };
 
 /// Width in bytes of one value in `N.values`, null for text.
-pub fn widthOf(column_type: Type) ?usize {
+pub fn widthOf(column_type: core.Type) ?usize {
     return switch (column_type) {
         .integer, .decimal => 8,
         .date => 4,
@@ -272,8 +271,8 @@ test "append encodes each column as its files" {
 test "append encodes every fixed-width type" {
     const Case = struct {
         name: []const u8,
-        type: Type,
-        value: Value,
+        type: core.Type,
+        value: core.Value,
         expected: []const u8,
     };
 
@@ -325,7 +324,7 @@ test "append starts a new empty byte every eight rows" {
     var draft: BlockDraft = try .new(testing.allocator, &.{.boolean});
     defer draft.deinit();
 
-    const rows = [_]Value{ .empty, .{ .boolean = true }, .empty, .empty, .{ .boolean = false }, .empty, .empty, .empty, .empty };
+    const rows = [_]core.Value{ .empty, .{ .boolean = true }, .empty, .empty, .{ .boolean = false }, .empty, .empty, .empty, .empty };
     for (rows) |value| {
         try draft.append(&.{value});
     }

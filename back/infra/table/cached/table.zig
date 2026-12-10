@@ -1,12 +1,5 @@
 const std = @import("std");
-const Diagnostics = @import("../../../core/diagnostic.zig").Diagnostics;
-const Header = @import("../../../core/table/header.zig").Header;
-const table_port = @import("../../../core/table/table.zig");
-const Table = table_port.Table;
-const Freshness = table_port.Freshness;
-const Preparation = table_port.Preparation;
-const TableError = @import("../../../core/table/errors.zig").TableError;
-const Value = @import("../../../core/table/value.zig").Value;
+const core = @import("../../../core.zig");
 const CsvReader = @import("../csv/reader.zig").CsvReader;
 const CacheTable = @import("../cache/table.zig").CacheTable;
 const CacheWriter = @import("../cache/writer.zig").CacheWriter;
@@ -32,8 +25,8 @@ pub const CachedTable = struct {
     opened: bool = false,
     /// `.prepared` when the source had to be imported, `.ready` when its
     /// cache was reused.
-    preparation: Preparation = .ready,
-    open_error: ?TableError = null,
+    preparation: core.Preparation = .ready,
+    open_error: ?core.TableError = null,
 
     pub fn new(
         io: std.Io,
@@ -65,7 +58,7 @@ pub const CachedTable = struct {
         );
     }
 
-    pub fn table(self: *CachedTable) Table {
+    pub fn table(self: *CachedTable) core.Table {
         return .{
             .ptr = self,
             .vtable = &.{
@@ -80,25 +73,25 @@ pub const CachedTable = struct {
 
     /// Opens the cache of the source if it is up to date, otherwise imports
     /// the source into a new cache first: this may take long.
-    fn prepare(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Preparation {
+    fn prepare(ptr: *anyopaque, diagnostics: *core.Diagnostics) core.TableError!core.Preparation {
         const self: *CachedTable = @ptrCast(@alignCast(ptr));
         try self.open(diagnostics);
         return self.preparation;
     }
 
-    fn header(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Header {
+    fn header(ptr: *anyopaque, diagnostics: *core.Diagnostics) core.TableError!core.Header {
         const self: *CachedTable = @ptrCast(@alignCast(ptr));
         try self.open(diagnostics);
         return self.inner.?.table().header(diagnostics);
     }
 
-    fn rowCount(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!u32 {
+    fn rowCount(ptr: *anyopaque, diagnostics: *core.Diagnostics) core.TableError!u32 {
         const self: *CachedTable = @ptrCast(@alignCast(ptr));
         try self.open(diagnostics);
         return self.inner.?.table().rowCount(diagnostics);
     }
 
-    fn value(ptr: *anyopaque, row: u32, column: usize) Value {
+    fn value(ptr: *anyopaque, row: u32, column: usize) core.Value {
         const self: *CachedTable = @ptrCast(@alignCast(ptr));
         std.debug.assert(self.opened);
         return self.inner.?.table().value(row, column);
@@ -106,15 +99,15 @@ pub const CachedTable = struct {
 
     fn freshness(
         ptr: *anyopaque,
-        diagnostics: *Diagnostics,
-    ) TableError!Freshness {
+        diagnostics: *core.Diagnostics,
+    ) core.TableError!core.Freshness {
         const self: *CachedTable = @ptrCast(@alignCast(ptr));
         try self.open(diagnostics);
         return self.inner.?.table().freshness(diagnostics);
     }
 
     /// The first answer, success or error, is kept for the next calls.
-    fn open(self: *CachedTable, diagnostics: *Diagnostics) TableError!void {
+    fn open(self: *CachedTable, diagnostics: *core.Diagnostics) core.TableError!void {
         if (self.opened) return;
         if (self.open_error) |err| return self.fail(
             err,
@@ -131,7 +124,7 @@ pub const CachedTable = struct {
         self.opened = true;
     }
 
-    fn load(self: *CachedTable, diagnostics: *Diagnostics) TableError!void {
+    fn load(self: *CachedTable, diagnostics: *core.Diagnostics) core.TableError!void {
         // The id comes from the canonical path, so that the same source
         // gives the same cache whatever the path it was opened with.
         const real_path = self.source_dir.realPathFileAlloc(
@@ -183,7 +176,7 @@ pub const CachedTable = struct {
     /// A missing or damaged cache is not an error here: it is built again,
     /// so its diagnostics are left out.
     fn isFresh(self: *CachedTable) bool {
-        var probe: Diagnostics = .{};
+        var probe: core.Diagnostics = .{};
         const inner = &self.inner.?;
         const state = inner.table().freshness(&probe) catch return false;
         const options = inner.options(&probe) catch return false;
@@ -201,8 +194,8 @@ pub const CachedTable = struct {
     fn import(
         self: *CachedTable,
         real_path: []const u8,
-        diagnostics: *Diagnostics,
-    ) TableError!void {
+        diagnostics: *core.Diagnostics,
+    ) core.TableError!void {
         var source: CsvReader = .new(
             self.io,
             self.allocator,
@@ -239,10 +232,10 @@ pub const CachedTable = struct {
     fn fail(
         self: *CachedTable,
         cause: anyerror,
-        err: TableError,
+        err: core.TableError,
         message: []const u8,
-        diagnostics: *Diagnostics,
-    ) TableError {
+        diagnostics: *core.Diagnostics,
+    ) core.TableError {
         diagnostics.push(.{
             .layer = .infra,
             .kind = cause,
@@ -296,7 +289,7 @@ const Fixture = struct {
     fn importSource(self: *Fixture) !void {
         var cached = self.table(source, .{});
         defer cached.close();
-        var diagnostics: Diagnostics = .{};
+        var diagnostics: core.Diagnostics = .{};
         _ = try cached.table().header(&diagnostics);
     }
 
@@ -349,7 +342,7 @@ const Fixture = struct {
     fn rowCount(self: *Fixture, path: []const u8) !u32 {
         var cached = self.table(path, .{});
         defer cached.close();
-        var diagnostics: Diagnostics = .{};
+        var diagnostics: core.Diagnostics = .{};
         const count = try cached.table().rowCount(&diagnostics);
         try testing.expectEqual(0, diagnostics.size);
         return count;
@@ -362,7 +355,7 @@ test "prepare keeps its first error for the next calls" {
 
     var cached = fixture.table(Fixture.source, .{});
     defer cached.close();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try testing.expectError(error.NotFound, cached.table().header(&diagnostics));
     try fixture.writeSource(Fixture.rows);
@@ -376,7 +369,7 @@ test "prepare lets the values be read right after an import" {
 
     var cached = fixture.table(Fixture.source, .{});
     defer cached.close();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     _ = try cached.table().prepare(&diagnostics);
     try testing.expectEqualStrings("Paris", cached.table().value(0, 1).text);
@@ -389,7 +382,7 @@ test "load imports the source when there is no cache" {
 
     var cached = fixture.table(Fixture.source, .{});
     defer cached.close();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
     const imported = cached.table();
 
     const header = try imported.header(&diagnostics);
@@ -406,7 +399,7 @@ test "prepare tells a cold read from a warm one" {
     var fixture: Fixture = try .init();
     defer fixture.deinit();
     try fixture.writeSource(Fixture.rows);
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     var cold = fixture.table(Fixture.source, .{});
     defer cold.close();
@@ -447,7 +440,7 @@ test "load fails when the source does not exist" {
 
     var cached = fixture.table("missing.csv", .{});
     defer cached.close();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try testing.expectError(error.NotFound, cached.table().header(&diagnostics));
 
@@ -495,7 +488,7 @@ test "isFresh rebuilds the cache when the import options have changed" {
 
         var cached = fixture.table(Fixture.source, case.options);
         defer cached.close();
-        var diagnostics: Diagnostics = .{};
+        var diagnostics: core.Diagnostics = .{};
 
         try testing.expectEqual(.prepared, try cached.table().prepare(&diagnostics));
         try testing.expect(!try fixture.hasMarker());
@@ -511,7 +504,7 @@ test "isFresh keeps the cache when only the speed options change" {
 
     var cached = fixture.table(Fixture.source, .{ .threads = 4, .block_size = 16 });
     defer cached.close();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try testing.expectEqual(.ready, try cached.table().prepare(&diagnostics));
     try testing.expect(try fixture.hasMarker());
@@ -551,7 +544,7 @@ test "import translates a type mismatch and stacks its diagnostic" {
 
     var cached = fixture.table(Fixture.source, .{ .sample_rows = 1 });
     defer cached.close();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try testing.expectError(error.Malformed, cached.table().header(&diagnostics));
 

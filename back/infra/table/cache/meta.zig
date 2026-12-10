@@ -1,8 +1,6 @@
 const std = @import("std");
+const core = @import("../../../core.zig");
 const CacheError = @import("errors.zig").CacheError;
-const type_module = @import("../../../core/table/type/type.zig");
-const Type = type_module.Type;
-const DecimalMark = type_module.DecimalMark;
 
 pub const file_name = "meta.json";
 pub const format_name = "tabl-cache";
@@ -17,13 +15,13 @@ pub const Source = struct {
 };
 
 pub const Options = struct {
-    decimal_mark: DecimalMark,
+    decimal_mark: core.DecimalMark,
     sample_rows: ?u64 = null,
 };
 
 pub const Column = struct {
     name: []const u8,
-    type: Type,
+    type: core.Type,
 };
 
 /// A group of rows written one after another in every column file.
@@ -131,7 +129,7 @@ fn check(allocator: std.mem.Allocator, meta: Meta) CacheError!void {
 }
 
 fn checkBlockColumn(
-    column_type: Type,
+    column_type: core.Type,
     block_column: BlockColumn,
 ) CacheError!void {
     if (column_type != .text) {

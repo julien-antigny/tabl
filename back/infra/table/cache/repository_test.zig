@@ -1,7 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
-const Diagnostics = @import("../../../core/diagnostic.zig").Diagnostics;
-const Cache = @import("../../../core/cache/repository.zig").Cache;
+const core = @import("../../../core.zig");
 const TablCacheRepository = @import("repository.zig").TablCacheRepository;
 const getID = @import("repository.zig").getID;
 
@@ -62,15 +61,15 @@ const Fixture = struct {
 
     /// The caches, sorted by id: the order of a folder is not fixed.
     /// Free them with `free`.
-    fn list(self: *Fixture) ![]Cache {
-        var diagnostics: Diagnostics = .{};
+    fn list(self: *Fixture) ![]core.Cache {
+        var diagnostics: core.Diagnostics = .{};
         const caches = try self.repository.repository().list(testing.allocator, &diagnostics);
-        std.mem.sort(Cache, caches, {}, idBefore);
+        std.mem.sort(core.Cache, caches, {}, idBefore);
         try testing.expectEqual(0, diagnostics.size);
         return caches;
     }
 
-    fn free(caches: []Cache) void {
+    fn free(caches: []core.Cache) void {
         for (caches) |cache| {
             testing.allocator.free(cache.id);
             if (cache.source_path) |path| testing.allocator.free(path);
@@ -78,7 +77,7 @@ const Fixture = struct {
         testing.allocator.free(caches);
     }
 
-    fn idBefore(_: void, a: Cache, b: Cache) bool {
+    fn idBefore(_: void, a: core.Cache, b: core.Cache) bool {
         return std.mem.lessThan(u8, a.id, b.id);
     }
 };
@@ -110,7 +109,7 @@ test "delete removes the cache with this id only" {
     defer fixture.deinit();
     try fixture.writeCache(&getID("/data/lyon.csv"), "/data/lyon.csv", 3);
     try fixture.writeCache(&getID("/data/paris.csv"), "/data/paris.csv", 5);
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try fixture.repository.repository().delete(&getID("/data/lyon.csv"), &diagnostics);
 
@@ -125,7 +124,7 @@ test "delete gives NotFound for an id that names no cache" {
     var fixture: Fixture = try .init();
     defer fixture.deinit();
     try fixture.writeCache(&getID("/data/lyon.csv"), "/data/lyon.csv", 3);
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try testing.expectError(
         error.NotFound,
@@ -156,7 +155,7 @@ test "delete refuses an id that is not one, without touching the disk" {
         "0123456789abcdef0123456789abcdeg",
     };
     for (ids) |id| {
-        var diagnostics: Diagnostics = .{};
+        var diagnostics: core.Diagnostics = .{};
         try testing.expectError(
             error.NotFound,
             fixture.repository.repository().delete(id, &diagnostics),

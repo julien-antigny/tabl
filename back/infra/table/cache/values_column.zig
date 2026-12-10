@@ -1,16 +1,15 @@
 const std = @import("std");
 const CacheError = @import("errors.zig").CacheError;
-const Type = @import("../../../core/table/type/type.zig").Type;
-const Value = @import("../../../core/table/value.zig").Value;
+const core = @import("../../../core.zig");
 const widthOf = @import("block_draft.zig").widthOf;
 
 /// `N.values` read back: one fixed-width value per row, little-endian.
 pub const ValuesColumn = struct {
     bytes: []const u8,
-    type: Type,
+    type: core.Type,
 
     /// `column_type` is any type but `.text`.
-    pub fn new(bytes: []const u8, column_type: Type, rows: u32) CacheError!ValuesColumn {
+    pub fn new(bytes: []const u8, column_type: core.Type, rows: u32) CacheError!ValuesColumn {
         const width = widthOf(column_type).?;
         if (bytes.len != @as(u64, rows) * width) {
             return CacheError.SizeMismatch;
@@ -20,7 +19,7 @@ pub const ValuesColumn = struct {
 
     /// The value of a row that is not empty. A boolean byte other than 0
     /// reads as true.
-    pub fn value(self: ValuesColumn, row: u32) Value {
+    pub fn value(self: ValuesColumn, row: u32) core.Value {
         return switch (self.type) {
             .integer => .{ .integer = std.mem.readInt(i64, self.slot(8, row), .little) },
             .decimal => .{ .decimal = @bitCast(std.mem.readInt(u64, self.slot(8, row), .little)) },
@@ -39,8 +38,8 @@ test "value" {
     const Case = struct {
         name: []const u8,
         bytes: []const u8,
-        type: Type,
-        expected: []const Value,
+        type: core.Type,
+        expected: []const core.Value,
     };
 
     const cases = [_]Case{
@@ -84,7 +83,7 @@ test "new fails on a wrong size" {
     const Case = struct {
         name: []const u8,
         bytes: []const u8,
-        type: Type,
+        type: core.Type,
         rows: u32,
     };
 

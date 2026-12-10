@@ -1,24 +1,16 @@
 const std = @import("std");
-const Diagnostics = @import("../../core/diagnostic.zig").Diagnostics;
-const Row = @import("../../core/table/row.zig").Row;
-const Value = @import("../../core/table/value.zig").Value;
-const table_port = @import("../../core/table/table.zig");
-const Table = table_port.Table;
-const Freshness = table_port.Freshness;
-const Preparation = table_port.Preparation;
-const MockTable = @import("../../core/table/table_mock.zig").MockTable;
-const TableError = @import("../../core/table/errors.zig").TableError;
+const core = @import("../../core.zig");
 const PageError = @import("errors.zig").PageError;
 
 pub const Result = struct {
     names: []const []const u8,
-    rows: []const Row,
-    cells: []const Value,
+    rows: []const core.Row,
+    cells: []const core.Value,
     first_row: u64,
     total_rows: u32,
-    freshness: Freshness,
+    freshness: core.Freshness,
     /// Whether the table had to be prepared from its source (a cold read).
-    preparation: Preparation,
+    preparation: core.Preparation,
 
     pub fn deinit(self: Result, allocator: std.mem.Allocator) void {
         allocator.free(self.cells);
@@ -27,9 +19,9 @@ pub const Result = struct {
 };
 
 pub const Page = struct {
-    table: Table,
+    table: core.Table,
 
-    pub fn new(table: Table) Page {
+    pub fn new(table: core.Table) Page {
         return .{ .table = table };
     }
 
@@ -38,7 +30,7 @@ pub const Page = struct {
         first_row: u64,
         limit: u32,
         allocator: std.mem.Allocator,
-        diagnostics: *Diagnostics,
+        diagnostics: *core.Diagnostics,
     ) PageError!Result {
         const preparation = self.table.prepare(diagnostics) catch |err| return fail(err, diagnostics);
         const header = self.table.header(diagnostics) catch |err| return fail(err, diagnostics);
@@ -49,9 +41,9 @@ pub const Page = struct {
         const count: usize = @intCast(@min(limit, total_rows - start));
         const columns = header.names.len;
 
-        const rows = try allocator.alloc(Row, count);
+        const rows = try allocator.alloc(core.Row, count);
         errdefer allocator.free(rows);
-        const cells = try allocator.alloc(Value, count * columns);
+        const cells = try allocator.alloc(core.Value, count * columns);
 
         for (rows, 0..) |*row, index| {
             const row_values = cells[index * columns ..][0..columns];
@@ -73,7 +65,7 @@ pub const Page = struct {
     }
 };
 
-fn fail(err: TableError, diagnostics: *Diagnostics) PageError {
+fn fail(err: core.TableError, diagnostics: *core.Diagnostics) PageError {
     diagnostics.push(.{
         .layer = .app,
         .kind = err,
@@ -84,7 +76,7 @@ fn fail(err: TableError, diagnostics: *Diagnostics) PageError {
 }
 
 test "run" {
-    const all_rows = [_]Row{
+    const all_rows = [_]core.Row{
         .{
             .values = &.{ .{ .text = "Alice" }, .{ .text = "Paris" } },
         },
@@ -142,13 +134,13 @@ test "run" {
     for (cases) |case| {
         errdefer std.debug.print("case: {s}\n", .{case.name});
 
-        var table: MockTable = .{
+        var table: core.MockTable = .{
             .names = &.{ "name", "city" },
             .rows = &all_rows,
             .status = .stale,
             .preparation = .prepared,
         };
-        var diagnostics: Diagnostics = .{};
+        var diagnostics: core.Diagnostics = .{};
 
         const result = try Page.new(table.table()).run(
             case.first_row,
@@ -164,18 +156,18 @@ test "run" {
         try std.testing.expectEqual(2, result.names.len);
         try std.testing.expectEqual(case.expected.len, result.rows.len);
         for (case.expected, result.rows) |name, row| {
-            try std.testing.expectEqualDeep(Value{ .text = name }, row.values[0]);
+            try std.testing.expectEqualDeep(core.Value{ .text = name }, row.values[0]);
         }
     }
 }
 
 test "run translates a table failure and stacks its diagnostic" {
-    var table: MockTable = .{
+    var table: core.MockTable = .{
         .names = &.{"name"},
         .rows = &.{},
         .failure = error.Unsupported,
     };
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try std.testing.expectError(
         error.Unsupported,

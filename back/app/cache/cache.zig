@@ -1,15 +1,11 @@
 const std = @import("std");
-const Diagnostics = @import("../../core/diagnostic.zig").Diagnostics;
-const cache_port = @import("../../core/cache/repository.zig");
-const Cache = cache_port.Cache;
-const CacheRepository = cache_port.CacheRepository;
-const MockCacheRepository = @import("../../core/cache/mock.zig").MockCacheRepository;
+const core = @import("../../core.zig");
 const CachesError = @import("errors.zig").CachesError;
 
 pub const Result = struct {
     arena: std.heap.ArenaAllocator,
     /// From the biggest to the smallest: the first ones are worth deleting.
-    caches: []const Cache,
+    caches: []const core.Cache,
     /// The room all the caches take on the disk.
     total_bytes: u64,
 
@@ -21,16 +17,16 @@ pub const Result = struct {
 /// The caches kept on the disk, as the user manages them: they see what
 /// they weigh, then delete the ones they choose.
 pub const Caches = struct {
-    repository: CacheRepository,
+    repository: core.CacheRepository,
 
-    pub fn new(repository: CacheRepository) Caches {
+    pub fn new(repository: core.CacheRepository) Caches {
         return .{ .repository = repository };
     }
 
     pub fn list(
         self: Caches,
         gpa: std.mem.Allocator,
-        diagnostics: *Diagnostics,
+        diagnostics: *core.Diagnostics,
     ) CachesError!Result {
         // The list and its paths are many small allocations: freed at once.
         var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -42,7 +38,7 @@ pub const Caches = struct {
         ) catch |err| {
             return fail(err, "cannot list the caches", diagnostics);
         };
-        std.mem.sort(Cache, caches, {}, biggerFirst);
+        std.mem.sort(core.Cache, caches, {}, biggerFirst);
 
         var total_bytes: u64 = 0;
         for (caches) |cache| total_bytes += cache.size_bytes;
@@ -58,7 +54,7 @@ pub const Caches = struct {
     pub fn delete(
         self: Caches,
         id: []const u8,
-        diagnostics: *Diagnostics,
+        diagnostics: *core.Diagnostics,
     ) CachesError!void {
         self.repository.delete(id, diagnostics) catch |err| {
             return fail(err, "cannot delete the cache", diagnostics);
@@ -68,7 +64,7 @@ pub const Caches = struct {
 
 /// The same size is ordered by id, so that the list does not change from
 /// one call to the next: unlike the source, every cache has one.
-fn biggerFirst(_: void, a: Cache, b: Cache) bool {
+fn biggerFirst(_: void, a: core.Cache, b: core.Cache) bool {
     if (a.size_bytes != b.size_bytes) return a.size_bytes > b.size_bytes;
     return std.mem.lessThan(u8, a.id, b.id);
 }
@@ -76,7 +72,7 @@ fn biggerFirst(_: void, a: Cache, b: Cache) bool {
 fn fail(
     err: CachesError,
     message: []const u8,
-    diagnostics: *Diagnostics,
+    diagnostics: *core.Diagnostics,
 ) CachesError {
     diagnostics.push(.{
         .layer = .app,
@@ -88,7 +84,7 @@ fn fail(
 }
 
 test "list sorts the caches from the biggest and sums their sizes" {
-    var repository: MockCacheRepository = .{
+    var repository: core.MockCacheRepository = .{
         .caches = &.{
             .{
                 .id = "small",
@@ -120,7 +116,7 @@ test "list sorts the caches from the biggest and sums their sizes" {
             },
         },
     };
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     const result = try Caches.new(repository.repository()).list(
         std.testing.allocator,
@@ -137,8 +133,8 @@ test "list sorts the caches from the biggest and sums their sizes" {
 }
 
 test "list gives an empty list when there is no cache" {
-    var repository: MockCacheRepository = .{};
-    var diagnostics: Diagnostics = .{};
+    var repository: core.MockCacheRepository = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     const result = try Caches.new(repository.repository()).list(
         std.testing.allocator,
@@ -151,8 +147,8 @@ test "list gives an empty list when there is no cache" {
 }
 
 test "list translates a repository failure and stacks its diagnostic" {
-    var repository: MockCacheRepository = .{ .failure = error.Unreadable };
-    var diagnostics: Diagnostics = .{};
+    var repository: core.MockCacheRepository = .{ .failure = error.Unreadable };
+    var diagnostics: core.Diagnostics = .{};
 
     try std.testing.expectError(
         error.Unreadable,
@@ -168,7 +164,7 @@ test "list translates a repository failure and stacks its diagnostic" {
 }
 
 test "delete deletes the cache with the given id" {
-    var repository: MockCacheRepository = .{
+    var repository: core.MockCacheRepository = .{
         .caches = &.{
             .{
                 .id = "lyon",
@@ -179,7 +175,7 @@ test "delete deletes the cache with the given id" {
             },
         },
     };
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try Caches.new(repository.repository()).delete("lyon", &diagnostics);
 
@@ -188,8 +184,8 @@ test "delete deletes the cache with the given id" {
 }
 
 test "delete translates an unknown id and stacks its diagnostic" {
-    var repository: MockCacheRepository = .{};
-    var diagnostics: Diagnostics = .{};
+    var repository: core.MockCacheRepository = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try std.testing.expectError(
         error.NotFound,

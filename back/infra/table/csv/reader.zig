@@ -1,9 +1,5 @@
 const std = @import("std");
-const Diagnostics = @import("../../../core/diagnostic.zig").Diagnostics;
-const Header = @import("../../../core/table/header.zig").Header;
-const Reader = @import("../../../core/table/reader.zig").Reader;
-const RowReader = @import("../../../core/table/row_reader.zig").RowReader;
-const TableError = @import("../../../core/table/errors.zig").TableError;
+const core = @import("../../../core.zig");
 const Records = @import("records.zig").Records;
 const Record = @import("records.zig").Record;
 const Fields = @import("fields.zig").Fields;
@@ -12,7 +8,6 @@ const detectSeparator = @import("separator.zig").detect;
 const CsvRowReader = @import("row_reader.zig").CsvRowReader;
 const textOf = @import("row_reader.zig").textOf;
 const errors = @import("errors.zig");
-const Value = @import("../../../core/table/value.zig").Value;
 
 const bom = "\xEF\xBB\xBF";
 
@@ -34,7 +29,7 @@ pub const CsvReader = struct {
     /// Positioned on the first row, once the header is loaded.
     first_row: Records = .{ .bytes = "" },
     csv_row_readers: []CsvRowReader = &.{},
-    row_readers: []RowReader = &.{},
+    row_readers: []core.RowReader = &.{},
 
     pub fn new(
         io: std.Io,
@@ -70,7 +65,7 @@ pub const CsvReader = struct {
         self.opened = false;
     }
 
-    pub fn reader(self: *CsvReader) Reader {
+    pub fn reader(self: *CsvReader) core.Reader {
         return .{
             .ptr = self,
             .vtable = &.{
@@ -81,14 +76,14 @@ pub const CsvReader = struct {
         };
     }
 
-    fn header(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!Header {
+    fn header(ptr: *anyopaque, diagnostics: *core.Diagnostics) core.TableError!core.Header {
         const self: *CsvReader = @ptrCast(@alignCast(ptr));
         self.loadHeader() catch |err| return self.fail(err, diagnostics);
         return .{ .names = self.names.items };
     }
 
     /// The bytes after the header.
-    fn size(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!u64 {
+    fn size(ptr: *anyopaque, diagnostics: *core.Diagnostics) core.TableError!u64 {
         const self: *CsvReader = @ptrCast(@alignCast(ptr));
         self.loadHeader() catch |err| return self.fail(err, diagnostics);
         return self.bytes.len - self.first_row.position;
@@ -97,8 +92,8 @@ pub const CsvReader = struct {
     fn rowReaders(
         ptr: *anyopaque,
         count: usize,
-        diagnostics: *Diagnostics,
-    ) TableError![]const RowReader {
+        diagnostics: *core.Diagnostics,
+    ) core.TableError![]const core.RowReader {
         const self: *CsvReader = @ptrCast(@alignCast(ptr));
         self.createRowReaders(count) catch |err| return self.fail(err, diagnostics);
         return self.row_readers;
@@ -107,8 +102,8 @@ pub const CsvReader = struct {
     fn fail(
         self: *CsvReader,
         err: anyerror,
-        diagnostics: *Diagnostics,
-    ) TableError {
+        diagnostics: *core.Diagnostics,
+    ) core.TableError {
         return errors.fail(err, self.path, self.line, .{}, diagnostics);
     }
 
@@ -169,7 +164,7 @@ pub const CsvReader = struct {
 
         const csv_row_readers = try self.allocator.alloc(CsvRowReader, found);
         errdefer self.allocator.free(csv_row_readers);
-        const row_readers = try self.allocator.alloc(RowReader, found);
+        const row_readers = try self.allocator.alloc(core.RowReader, found);
 
         for (
             csv_row_readers,
@@ -545,7 +540,7 @@ test "rowReaders reads every row" {
         name: []const u8,
         data: []const u8,
         expected_names: []const []const u8,
-        expected_rows: []const []const Value,
+        expected_rows: []const []const core.Value,
     };
 
     const cases = [_]Case{
@@ -623,7 +618,7 @@ test "rowReaders reads every row" {
 
         var csv = CsvReader.new(io, std.testing.allocator, tmp.dir, "table.csv");
         defer csv.close();
-        var diagnostics: Diagnostics = .{};
+        var diagnostics: core.Diagnostics = .{};
         const row_reader = (try csv.reader().rowReaders(1, &diagnostics))[0];
 
         for (case.expected_rows) |expected| {
@@ -720,7 +715,7 @@ test "rowReaders cuts on whole rows" {
 
         var csv = CsvReader.new(io, std.testing.allocator, tmp.dir, "table.csv");
         defer csv.close();
-        var diagnostics: Diagnostics = .{};
+        var diagnostics: core.Diagnostics = .{};
 
         const row_readers = try csv.reader().rowReaders(case.count, &diagnostics);
 
@@ -784,7 +779,7 @@ test "size counts the bytes after the header" {
 
         var csv = CsvReader.new(io, std.testing.allocator, tmp.dir, "table.csv");
         defer csv.close();
-        var diagnostics: Diagnostics = .{};
+        var diagnostics: core.Diagnostics = .{};
 
         try std.testing.expectEqual(case.expected, try csv.reader().size(&diagnostics));
     }
@@ -798,7 +793,7 @@ test "rowReaders again reads the rows again" {
 
     var csv = CsvReader.new(io, std.testing.allocator, tmp.dir, "table.csv");
     defer csv.close();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     const first = (try csv.reader().rowReaders(1, &diagnostics))[0];
     _ = try first.next(&diagnostics);
@@ -821,7 +816,7 @@ test "failures are translated with their location" {
         name: []const u8,
         path: []const u8,
         data: ?[]const u8,
-        expected_error: TableError,
+        expected_error: core.TableError,
         expected_kind: anyerror,
         expected_message: []const u8,
         expected_line: ?u64,
@@ -879,7 +874,7 @@ test "failures are translated with their location" {
 
         var csv = CsvReader.new(io, std.testing.allocator, tmp.dir, case.path);
         defer csv.close();
-        var diagnostics: Diagnostics = .{};
+        var diagnostics: core.Diagnostics = .{};
 
         const result = blk: {
             const row_readers = csv.reader().rowReaders(1, &diagnostics) catch |err| break :blk err;

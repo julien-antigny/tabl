@@ -1,7 +1,7 @@
 const std = @import("std");
 const tabl = @import("tabl");
 
-const ErrorDiagnostic = tabl.diagnostic.ErrorDiagnostic;
+const ErrorDiagnostic = tabl.core.diagnostic.ErrorDiagnostic;
 
 pub fn print(
     writer: *std.Io.Writer,

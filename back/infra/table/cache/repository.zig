@@ -1,9 +1,5 @@
 const std = @import("std");
-const Diagnostics = @import("../../../core/diagnostic.zig").Diagnostics;
-const cache_port = @import("../../../core/cache/repository.zig");
-const Cache = cache_port.Cache;
-const CacheRepository = cache_port.CacheRepository;
-const CacheError = @import("../../../core/cache/errors.zig").CacheError;
+const core = @import("../../../core.zig");
 const meta = @import("meta.zig");
 
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -26,7 +22,7 @@ pub const TablCacheRepository = struct {
         return .{ .io = io, .allocator = allocator, .caches = caches };
     }
 
-    pub fn repository(self: *TablCacheRepository) CacheRepository {
+    pub fn repository(self: *TablCacheRepository) core.CacheRepository {
         return .{
             .ptr = self,
             .vtable = &.{
@@ -47,8 +43,8 @@ pub const TablCacheRepository = struct {
     fn list(
         ptr: *anyopaque,
         allocator: std.mem.Allocator,
-        diagnostics: *Diagnostics,
-    ) CacheError![]Cache {
+        diagnostics: *core.Diagnostics,
+    ) core.CacheError![]core.Cache {
         const self: *TablCacheRepository = @ptrCast(@alignCast(ptr));
 
         return self.listCaches(allocator) catch |err| switch (err) {
@@ -67,8 +63,8 @@ pub const TablCacheRepository = struct {
     fn delete(
         ptr: *anyopaque,
         id: []const u8,
-        diagnostics: *Diagnostics,
-    ) CacheError!void {
+        diagnostics: *core.Diagnostics,
+    ) core.CacheError!void {
         const self: *TablCacheRepository = @ptrCast(@alignCast(ptr));
 
         if (!isID(id)) return notFound(diagnostics);
@@ -84,8 +80,8 @@ pub const TablCacheRepository = struct {
     fn listCaches(
         self: *TablCacheRepository,
         allocator: std.mem.Allocator,
-    ) ![]Cache {
-        var caches: std.ArrayList(Cache) = .empty;
+    ) ![]core.Cache {
+        var caches: std.ArrayList(core.Cache) = .empty;
         errdefer {
             for (caches.items) |cache| free(allocator, cache);
             caches.deinit(allocator);
@@ -116,7 +112,7 @@ pub const TablCacheRepository = struct {
         self: *TablCacheRepository,
         allocator: std.mem.Allocator,
         name: []const u8,
-    ) !Cache {
+    ) !core.Cache {
         var dir = try self.caches.openDir(self.io, name, .{ .iterate = true });
         defer dir.close(self.io);
         const size = try sizeOf(self.io, dir);
@@ -158,7 +154,7 @@ fn isID(id: []const u8) bool {
     return true;
 }
 
-fn notFound(diagnostics: *Diagnostics) CacheError {
+fn notFound(diagnostics: *core.Diagnostics) core.CacheError {
     diagnostics.push(.{
         .layer = .infra,
         .kind = error.NotFound,
@@ -167,7 +163,7 @@ fn notFound(diagnostics: *Diagnostics) CacheError {
     return error.NotFound;
 }
 
-fn undeletable(err: anyerror, diagnostics: *Diagnostics) CacheError {
+fn undeletable(err: anyerror, diagnostics: *core.Diagnostics) core.CacheError {
     diagnostics.push(.{
         .layer = .infra,
         .kind = err,
@@ -176,7 +172,7 @@ fn undeletable(err: anyerror, diagnostics: *Diagnostics) CacheError {
     return error.Undeletable;
 }
 
-fn free(allocator: std.mem.Allocator, cache: Cache) void {
+fn free(allocator: std.mem.Allocator, cache: core.Cache) void {
     allocator.free(cache.id);
     if (cache.source_path) |path| allocator.free(path);
 }

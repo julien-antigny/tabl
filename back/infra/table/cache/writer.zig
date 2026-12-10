@@ -1,13 +1,5 @@
 const std = @import("std");
-const Diagnostics = @import("../../../core/diagnostic.zig").Diagnostics;
-const Header = @import("../../../core/table/header.zig").Header;
-const Type = @import("../../../core/table/type/type.zig").Type;
-const ColumnType = @import("../../../core/table/type/type.zig").ColumnType;
-const Row = @import("../../../core/table/row.zig").Row;
-const Value = @import("../../../core/table/value.zig").Value;
-const Writer = @import("../../../core/table/writer.zig").Writer;
-const RowWriter = @import("../../../core/table/row_writer.zig").RowWriter;
-const TableError = @import("../../../core/table/errors.zig").TableError;
+const core = @import("../../../core.zig");
 const meta = @import("meta.zig");
 const BlockDraft = @import("block_draft.zig").BlockDraft;
 const ColumnDraft = @import("block_draft.zig").ColumnDraft;
@@ -70,7 +62,7 @@ const ColumnFiles = struct {
         io: std.Io,
         dir: std.Io.Dir,
         index: usize,
-        column_type: Type,
+        column_type: core.Type,
     ) !ColumnFiles {
         const empty: AppendFile = try .create(io, dir, index, "empty");
         errdefer empty.close(io);
@@ -158,10 +150,10 @@ pub const CacheWriter = struct {
     columns: []ColumnFiles = &.{},
     opened_columns: usize = 0,
     names: []const []const u8 = &.{},
-    types: []Type = &.{},
+    types: []core.Type = &.{},
     source: meta.Source = .{ .path = "", .size = 0, .modified_ns = 0 },
     cache_row_writers: []CacheRowWriter = &.{},
-    row_writers: []RowWriter = &.{},
+    row_writers: []core.RowWriter = &.{},
     /// Guards what the row writers share: the file sizes, `blocks` and `arena`.
     mutex: std.Io.Mutex = .init,
     /// In the order of the files.
@@ -208,7 +200,7 @@ pub const CacheWriter = struct {
         );
     }
 
-    pub fn writer(self: *CacheWriter) Writer {
+    pub fn writer(self: *CacheWriter) core.Writer {
         return .{
             .ptr = self,
             .vtable = &.{
@@ -221,10 +213,10 @@ pub const CacheWriter = struct {
 
     fn header(
         ptr: *anyopaque,
-        value: Header,
-        types: []const ColumnType,
-        diagnostics: *Diagnostics,
-    ) TableError!void {
+        value: core.Header,
+        types: []const core.ColumnType,
+        diagnostics: *core.Diagnostics,
+    ) core.TableError!void {
         const self: *CacheWriter = @ptrCast(@alignCast(ptr));
         std.debug.assert(self.cache_dir == null);
         std.debug.assert(types.len == value.names.len);
@@ -234,15 +226,15 @@ pub const CacheWriter = struct {
     fn rowWriters(
         ptr: *anyopaque,
         count: usize,
-        diagnostics: *Diagnostics,
-    ) TableError![]const RowWriter {
+        diagnostics: *core.Diagnostics,
+    ) core.TableError![]const core.RowWriter {
         const self: *CacheWriter = @ptrCast(@alignCast(ptr));
         std.debug.assert(self.cache_dir != null and self.cache_row_writers.len == 0);
         self.createRowWriters(count) catch |err| return self.fail(err, diagnostics);
         return self.row_writers;
     }
 
-    fn finish(ptr: *anyopaque, diagnostics: *Diagnostics) TableError!void {
+    fn finish(ptr: *anyopaque, diagnostics: *core.Diagnostics) core.TableError!void {
         const self: *CacheWriter = @ptrCast(@alignCast(ptr));
         std.debug.assert(self.cache_dir != null and !self.finished);
         self.writeMeta() catch |err| return self.fail(err, diagnostics);
@@ -252,7 +244,7 @@ pub const CacheWriter = struct {
     fn prepare(
         self: *CacheWriter,
         names: []const []const u8,
-        types: []const ColumnType,
+        types: []const core.ColumnType,
     ) !void {
         const arena = self.arena.allocator();
         const stat = try self.dir.statFile(self.io, self.source_path, .{});
@@ -262,7 +254,7 @@ pub const CacheWriter = struct {
             .modified_ns = std.math.cast(i64, stat.mtime.nanoseconds) orelse return error.Overflow,
         };
         self.names = try copyTexts(arena, names);
-        self.types = try arena.alloc(Type, types.len);
+        self.types = try arena.alloc(core.Type, types.len);
         for (types, self.types) |column_type, *copied| {
             copied.* = std.meta.activeTag(column_type);
         }
@@ -284,7 +276,7 @@ pub const CacheWriter = struct {
     fn createRowWriters(self: *CacheWriter, count: usize) !void {
         const arena = self.arena.allocator();
         const cache_row_writers = try arena.alloc(CacheRowWriter, count);
-        self.row_writers = try arena.alloc(RowWriter, count);
+        self.row_writers = try arena.alloc(core.RowWriter, count);
         for (cache_row_writers, self.row_writers, 0..) |*cache_row_writer, *row_writer, created| {
             errdefer for (cache_row_writers[0..created]) |*done| done.draft.deinit();
             cache_row_writer.* = .{
@@ -392,8 +384,8 @@ pub const CacheWriter = struct {
     fn fail(
         self: *CacheWriter,
         err: anyerror,
-        diagnostics: *Diagnostics,
-    ) TableError {
+        diagnostics: *core.Diagnostics,
+    ) core.TableError {
         var buffer: [128]u8 = undefined;
         diagnostics.push(.{
             .layer = .infra,
@@ -434,7 +426,7 @@ const CacheRowWriter = struct {
     draft: BlockDraft,
     offsets: []ColumnOffsets,
 
-    fn rowWriter(self: *CacheRowWriter) RowWriter {
+    fn rowWriter(self: *CacheRowWriter) core.RowWriter {
         return .{
             .ptr = self,
             .vtable = &.{ .row = row, .endBlock = endBlock },
@@ -443,9 +435,9 @@ const CacheRowWriter = struct {
 
     fn row(
         ptr: *anyopaque,
-        value: Row,
-        diagnostics: *Diagnostics,
-    ) TableError!void {
+        value: core.Row,
+        diagnostics: *core.Diagnostics,
+    ) core.TableError!void {
         const self: *CacheRowWriter = @ptrCast(@alignCast(ptr));
         std.debug.assert(!self.cache.finished);
         std.debug.assert(value.values.len == self.draft.columns.len);
@@ -455,8 +447,8 @@ const CacheRowWriter = struct {
     fn endBlock(
         ptr: *anyopaque,
         part: usize,
-        diagnostics: *Diagnostics,
-    ) TableError!void {
+        diagnostics: *core.Diagnostics,
+    ) core.TableError!void {
         const self: *CacheRowWriter = @ptrCast(@alignCast(ptr));
         std.debug.assert(!self.cache.finished);
         self.cache.writeBlock(
@@ -471,11 +463,11 @@ const CacheRowWriter = struct {
     }
 };
 
-fn translate(err: anyerror) TableError {
+fn translate(err: anyerror) core.TableError {
     return switch (err) {
-        error.FileNotFound => TableError.NotFound,
-        error.OutOfMemory => TableError.OutOfMemory,
-        else => TableError.Unwritable,
+        error.FileNotFound => core.TableError.NotFound,
+        error.OutOfMemory => core.TableError.OutOfMemory,
+        else => core.TableError.Unwritable,
     };
 }
 
@@ -495,10 +487,10 @@ const testing = std.testing;
 fn writeTable(
     cache: *CacheWriter,
     names: []const []const u8,
-    types: []const ColumnType,
-    rows: []const []const Value,
+    types: []const core.ColumnType,
+    rows: []const []const core.Value,
 ) !void {
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
     const table_writer = cache.writer();
     try table_writer.header(.{ .names = names }, types, &diagnostics);
     const row_writer = (try table_writer.rowWriters(1, &diagnostics))[0];
@@ -649,7 +641,7 @@ test "writes no meta.json until finish" {
         .{ .decimal_mark = .point },
     );
     defer cache.close();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
     const table_writer = cache.writer();
     try table_writer.header(.{ .names = &.{"city"} }, &.{.text}, &diagnostics);
     const row_writer = (try table_writer.rowWriters(1, &diagnostics))[0];
@@ -723,8 +715,8 @@ test "writes a mask spanning several bytes" {
     );
     defer cache.close();
 
-    const paris: []const Value = &.{.{ .text = "Paris" }};
-    const empty: []const Value = &.{.empty};
+    const paris: []const core.Value = &.{.{ .text = "Paris" }};
+    const empty: []const core.Value = &.{.empty};
     try writeTable(
         &cache,
         &.{"city"},
@@ -760,7 +752,7 @@ test "writes the blocks one after another and orders them by part" {
         .{ .decimal_mark = .point },
     );
     defer cache.close();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
     const table_writer = cache.writer();
     try table_writer.header(.{ .names = &.{"city"} }, &.{.text}, &diagnostics);
     const row_writer = (try table_writer.rowWriters(1, &diagnostics))[0];
@@ -806,7 +798,7 @@ test "fails when the source is missing" {
         .{ .decimal_mark = .point },
     );
     defer cache.close();
-    var diagnostics: Diagnostics = .{};
+    var diagnostics: core.Diagnostics = .{};
 
     try testing.expectError(
         error.NotFound,

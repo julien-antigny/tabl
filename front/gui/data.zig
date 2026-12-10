@@ -3,7 +3,7 @@ const std = @import("std");
 const tabl = @import("tabl");
 
 pub const Data = struct {
-    result: ?tabl.PreviewResult = null,
+    result: ?tabl.app.PreviewResult = null,
     version: usize = 0,
 
     pub fn load(
@@ -12,12 +12,12 @@ pub const Data = struct {
         gpa: std.mem.Allocator,
         path: []const u8,
         size: usize,
-        diagnostics: *tabl.diagnostic.Diagnostics,
+        diagnostics: *tabl.core.diagnostic.Diagnostics,
     ) !void {
-        var reader = tabl.CsvReader.new(io, gpa, std.Io.Dir.cwd(), path);
+        var reader = tabl.infra.CsvReader.new(io, gpa, std.Io.Dir.cwd(), path);
         defer reader.close();
 
-        const result = try tabl.Preview.new(reader.reader()).run(
+        const result = try tabl.app.Preview.new(reader.reader()).run(
             size,
             gpa,
             diagnostics,

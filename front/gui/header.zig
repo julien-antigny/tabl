@@ -37,7 +37,7 @@ fn open(data: *Data, preview_rows: usize) void {
     };
     const path = chosen orelse return;
 
-    var diagnostics: tabl.diagnostic.Diagnostics = .{};
+    var diagnostics: tabl.core.diagnostic.Diagnostics = .{};
     data.load(dvui.io, window.gpa, path, preview_rows, &diagnostics) catch |err| {
         const text = if (diagnostics.last()) |diagnostic|
             report.message(arena, diagnostic) catch "mémoire insuffisante"

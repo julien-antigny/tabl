@@ -1,3 +1,3 @@
-const CacheError = @import("../../core/cache/errors.zig").CacheError;
+const core = @import("../../core.zig");
 
-pub const CachesError = CacheError;
+pub const CachesError = core.CacheError;
