@@ -1,6 +1,9 @@
 const std = @import("std");
-const core = @import("../../../core.zig");
+const core = @import("../../../../core.zig");
 const ImportError = @import("errors.zig").ImportError;
+const fail = @import("errors.zig").fail;
+const inferTypes = @import("infer.zig").inferTypes;
+const copyRows = @import("copy.zig").copyRows;
 
 pub const Summary = struct {
     rows: u64,
@@ -25,7 +28,11 @@ pub const Import = struct {
     writer: core.Writer,
     options: ImportOptions,
 
-    pub fn new(reader: core.Reader, writer: core.Writer, options: ImportOptions) Import {
+    pub fn new(
+        reader: core.Reader,
+        writer: core.Writer,
+        options: ImportOptions,
+    ) Import {
         return .{ .reader = reader, .writer = writer, .options = options };
     }
 
@@ -53,12 +60,22 @@ pub const Import = struct {
 
         const types = try allocator.alloc(core.ColumnType, header.names.len);
         defer allocator.free(types);
-        try self.inferTypes(io, allocator, types, diagnostics);
-
-        try self.writer.header(header, types, diagnostics);
-        const rows = try self.copyRows(
+        try inferTypes(
             io,
             allocator,
+            self.reader,
+            self.options,
+            types,
+            diagnostics,
+        );
+
+        try self.writer.header(header, types, diagnostics);
+        const rows = try copyRows(
+            io,
+            allocator,
+            self.reader,
+            self.writer,
+            self.options,
             header,
             types,
             diagnostics,
@@ -67,314 +84,7 @@ pub const Import = struct {
 
         return .{ .rows = rows, .columns = header.names.len };
     }
-
-    /// Runs one task per row reader, then merges what each has observed.
-    fn inferTypes(
-        self: Import,
-        io: std.Io,
-        allocator: std.mem.Allocator,
-        types: []core.ColumnType,
-        diagnostics: *core.Diagnostics,
-    ) ImportError!void {
-        const count = if (self.options.sample_rows == null)
-            self.options.threads
-        else
-            1;
-
-        const row_readers = try self.reader.rowReaders(count, diagnostics);
-
-        // Each task writes its candidates on every row: they start on their
-        // own cache line, so that two cores never write to the same one.
-        const columns = types.len;
-        const stride = std.mem.alignForward(
-            usize,
-            columns,
-            std.atomic.cache_line,
-        );
-        const candidates = try allocator.alignedAlloc(
-            core.Candidates,
-            .fromByteUnits(std.atomic.cache_line),
-            row_readers.len * stride,
-        );
-        defer allocator.free(candidates);
-        @memset(candidates, .{});
-
-        const tasks = try allocator.alloc(InferTask, row_readers.len);
-        defer allocator.free(tasks);
-        for (tasks, row_readers, 0..) |*task, row_reader, index| {
-            task.* = .{
-                .row_reader = row_reader,
-                .inference = .new(
-                    candidates[index * stride ..][0..columns],
-                    self.options.decimal_mark,
-                ),
-                .sample_rows = self.options.sample_rows orelse std.math.maxInt(u64),
-            };
-        }
-
-        var group: std.Io.Group = .init;
-        for (tasks) |*task| {
-            group.async(io, InferTask.run, .{task});
-        }
-        try group.await(io);
-
-        for (tasks) |*task| {
-            if (task.failure) |failure| {
-                diagnostics.append(&task.diagnostics);
-                return failure;
-            }
-        }
-
-        for (tasks[1..]) |task| {
-            tasks[0].inference.merge(task.inference);
-        }
-        tasks[0].inference.result(types);
-    }
-
-    /// Runs one task per row writer: each takes the parts one by one.
-    /// On failure, the error reported is the one of the first part,
-    /// whatever the order in which the tasks failed.
-    fn copyRows(
-        self: Import,
-        io: std.Io,
-        allocator: std.mem.Allocator,
-        header: core.Header,
-        types: []const core.ColumnType,
-        diagnostics: *core.Diagnostics,
-    ) ImportError!u64 {
-        const size = try self.reader.size(diagnostics);
-        const count = @max(
-            1,
-            std.math.divCeil(u64, size, self.options.block_size) catch unreachable,
-        );
-        const row_readers = try self.reader.rowReaders(
-            @intCast(count),
-            diagnostics,
-        );
-        const threads = std.math.clamp(
-            self.options.threads,
-            1,
-            row_readers.len,
-        );
-        const row_writers = try self.writer.rowWriters(
-            threads,
-            diagnostics,
-        );
-
-        const part_rows = try allocator.alloc(u64, row_readers.len);
-        defer allocator.free(part_rows);
-        @memset(part_rows, 0);
-        var parts: Parts = .{
-            .row_readers = row_readers,
-            .types = types,
-            .decimal_mark = self.options.decimal_mark,
-            .part_rows = part_rows,
-        };
-
-        // Each task writes its values on every row: they start on their
-        // own cache line, so that two cores never write to the same one.
-        const stride = std.mem.alignForward(
-            usize,
-            types.len,
-            std.atomic.cache_line,
-        );
-        const values = try allocator.alignedAlloc(
-            core.Value,
-            .fromByteUnits(std.atomic.cache_line),
-            threads * stride,
-        );
-        defer allocator.free(values);
-
-        const tasks = try allocator.alloc(CopyTask, threads);
-        defer allocator.free(tasks);
-        for (tasks, row_writers, 0..) |*task, row_writer, index| {
-            task.* = .{
-                .parts = &parts,
-                .row_writer = row_writer,
-                .values = values[index * stride ..][0..types.len],
-            };
-        }
-
-        var group: std.Io.Group = .init;
-        for (tasks) |*task| {
-            group.async(io, CopyTask.run, .{task});
-        }
-        try group.await(io);
-
-        const failed_part = parts.failed_part.load(.monotonic);
-        for (tasks) |*task| {
-            const failure = task.failure orelse continue;
-            if (failure.part != failed_part) continue;
-            if (failure.err == error.TypeMismatch) {
-                const at = task.mismatch;
-                const rows_before = sum(part_rows[0..failed_part]);
-                return mismatch(
-                    rows_before + at.row + 1,
-                    header.names[at.column],
-                    at.text,
-                    types[at.column],
-                    diagnostics,
-                );
-            }
-            diagnostics.append(&task.diagnostics);
-            return failure.err;
-        }
-        return sum(part_rows);
-    }
 };
-
-fn sum(values: []const u64) u64 {
-    var total: u64 = 0;
-    for (values) |value| {
-        total += value;
-    }
-    return total;
-}
-
-/// What the copy tasks share. Each part is taken by a single task.
-const Parts = struct {
-    row_readers: []const core.RowReader,
-    types: []const core.ColumnType,
-    decimal_mark: core.DecimalMark,
-    /// The next part to take.
-    next: std.atomic.Value(usize) = .init(0),
-    /// The first part that failed: the parts after it are not taken anymore,
-    /// the parts before it are still copied to the end.
-    failed_part: std.atomic.Value(usize) = .init(std.math.maxInt(usize)),
-    /// The rows of each part, written by the task of the part:
-    /// read once every task has ended.
-    part_rows: []u64,
-};
-
-/// One thread of the copy: it converts the rows of the parts it takes,
-/// then writes them with its own row writer.
-const CopyTask = struct {
-    parts: *Parts,
-    row_writer: core.RowWriter,
-    values: []core.Value,
-    diagnostics: core.Diagnostics = .{},
-    failure: ?Failure = null,
-    /// Set when the failure is `TypeMismatch`.
-    mismatch: Mismatch = undefined,
-
-    const CopyError = core.TableError || error{TypeMismatch};
-
-    const Failure = struct {
-        part: usize,
-        err: CopyError,
-    };
-
-    /// A value that does not fit the sample, found in the failed part.
-    /// `text` stays valid: the row reader of the part is not read anymore.
-    const Mismatch = struct {
-        row: u64,
-        column: usize,
-        text: []const u8,
-    };
-
-    fn run(self: *CopyTask) void {
-        const parts = self.parts;
-        while (true) {
-            const part = parts.next.fetchAdd(1, .monotonic);
-            if (part >= parts.row_readers.len) return;
-            if (part > parts.failed_part.load(.monotonic)) return;
-
-            self.copyPart(part) catch |err| {
-                self.failure = .{ .part = part, .err = err };
-                _ = parts.failed_part.fetchMin(part, .monotonic);
-                return;
-            };
-        }
-    }
-
-    fn copyPart(self: *CopyTask, part: usize) CopyError!void {
-        const parts = self.parts;
-        const row_reader = parts.row_readers[part];
-        var rows: u64 = 0;
-        while (try row_reader.next(&self.diagnostics)) |row| {
-            for (
-                row.values,
-                parts.types,
-                self.values,
-                0..,
-            ) |value, column_type, *converted, column| {
-                converted.* = core.convert(
-                    value,
-                    column_type,
-                    parts.decimal_mark,
-                ) orelse {
-                    self.mismatch = .{
-                        .row = rows,
-                        .column = column,
-                        .text = value.text,
-                    };
-                    return error.TypeMismatch;
-                };
-            }
-            try self.row_writer.row(
-                .{ .values = self.values },
-                &self.diagnostics,
-            );
-            rows += 1;
-        }
-        try self.row_writer.endBlock(part, &self.diagnostics);
-        parts.part_rows[part] = rows;
-    }
-};
-
-/// One part of the inference, run on its own thread:
-/// it only touches its own fields.
-const InferTask = struct {
-    row_reader: core.RowReader align(std.atomic.cache_line),
-    inference: core.TypeInference,
-    sample_rows: u64,
-    diagnostics: core.Diagnostics = .{},
-    failure: ?core.TableError = null,
-
-    fn run(self: *InferTask) void {
-        var rows: u64 = 0;
-        while (rows < self.sample_rows) : (rows += 1) {
-            const row = self.row_reader.next(&self.diagnostics) catch |err| {
-                self.failure = err;
-                return;
-            } orelse return;
-            self.inference.observe(row.values);
-        }
-    }
-};
-
-/// Reports a value that does not fit the type inferred from the sample.
-/// `row` counts from 1, without the header.
-fn mismatch(
-    row: u64,
-    name: []const u8,
-    text: []const u8,
-    column_type: core.ColumnType,
-    diagnostics: *core.Diagnostics,
-) ImportError {
-    var buffer: [core.diagnostic.max_message_len]u8 = undefined;
-    const message = std.fmt.bufPrint(
-        &buffer,
-        "row {d}, column \"{s}\": \"{s}\" is not of type {t}, inferred from the sample",
-        .{ row, name, text, std.meta.activeTag(column_type) },
-    ) catch "a value is not of the type inferred from the sample";
-    diagnostics.push(.{
-        .layer = .infra,
-        .kind = error.TypeMismatch,
-        .message = message,
-    });
-    return error.TypeMismatch;
-}
-
-fn fail(err: ImportError, diagnostics: *core.Diagnostics) ImportError {
-    diagnostics.push(.{
-        .layer = .infra,
-        .kind = err,
-        .message = "cannot import the table",
-        .cause = diagnostics.last(),
-    });
-    return err;
-}
 
 test "run copies every row" {
     var reader: core.MockReader = .{
