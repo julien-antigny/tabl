@@ -15,14 +15,16 @@ pub const Filter = struct {
     /// The name of the column, as the header gives it.
     column: []const u8,
     operator: Operator,
-    /// The value the cells are compared with. Only a number lets rows
-    /// pass for now: any other value lets none.
     value: Value,
 
     /// Whether a cell of the column passes the filter.
     /// An empty cell never passes, whatever the operator: like a null
     /// in SQL, it is neither equal nor different from a value.
     pub fn matches(self: Filter, cell: Value) bool {
+        if (cell == .text and self.value == .text) {
+            return matchesText(self.operator, cell.text, self.value.text);
+        }
+
         // Two integers stay integers: a decimal keeps only about 16 digits
         // and would make two large ids equal.
         if (cell == .integer and self.value == .integer) {
@@ -41,6 +43,7 @@ pub const Filter = struct {
     /// Whether the filter makes sense on a column of this type: its value
     /// must be comparable with the cells. The same rule as `matches`.
     pub fn canFilter(self: Filter, column_type: Type) bool {
+        // Number
         const is_number = switch (self.value) {
             .integer, .decimal => true,
             .empty, .boolean, .date, .text => false,
@@ -51,9 +54,34 @@ pub const Filter = struct {
             .boolean, .date, .text => false,
         };
 
-        return is_number and column_is_number;
+        if (is_number and column_is_number) {
+            return true;
+        }
+
+        // Text
+        const is_equality = switch (self.operator) {
+            .equal, .not_equal => true,
+            .less, .less_or_equal, .greater, .greater_or_equal => false,
+        };
+
+        const is_text = self.value == .text;
+        return is_text and column_type == .text and is_equality;
     }
 };
+
+/// A text is only equal or different, and exactly, case included: an
+/// alphabetical order would depend on the case and the accents.
+fn matchesText(
+    operator: Operator,
+    cell: []const u8,
+    expected: []const u8,
+) bool {
+    return switch (operator) {
+        .equal => std.mem.eql(u8, cell, expected),
+        .not_equal => !std.mem.eql(u8, cell, expected),
+        .less, .less_or_equal, .greater, .greater_or_equal => false,
+    };
+}
 
 /// Whether `cell operator expected` is true, with the language operators.
 fn holds(comptime T: type, operator: Operator, cell: T, expected: T) bool {
@@ -298,10 +326,88 @@ test "matches compares integers and decimals" {
     }
 }
 
+test "matches compares texts" {
+    const Case = struct {
+        name: []const u8,
+        operator: Operator,
+        cell: Value,
+        expected: bool,
+    };
+
+    // The filter value is always "Paris".
+    const cases = [_]Case{
+        .{
+            .name = "equal_same",
+            .operator = .equal,
+            .cell = .{ .text = "Paris" },
+            .expected = true,
+        },
+        .{
+            .name = "equal_other",
+            .operator = .equal,
+            .cell = .{ .text = "Lyon" },
+            .expected = false,
+        },
+        .{
+            .name = "equal_other_case",
+            .operator = .equal,
+            .cell = .{ .text = "paris" },
+            .expected = false,
+        },
+        .{
+            .name = "equal_longer",
+            .operator = .equal,
+            .cell = .{ .text = "Paris 15" },
+            .expected = false,
+        },
+        .{
+            .name = "not_equal_same",
+            .operator = .not_equal,
+            .cell = .{ .text = "Paris" },
+            .expected = false,
+        },
+        .{
+            .name = "not_equal_other",
+            .operator = .not_equal,
+            .cell = .{ .text = "Lyon" },
+            .expected = true,
+        },
+        .{
+            .name = "less_never",
+            .operator = .less,
+            .cell = .{ .text = "Lyon" },
+            .expected = false,
+        },
+        .{
+            .name = "empty_not_equal",
+            .operator = .not_equal,
+            .cell = .empty,
+            .expected = false,
+        },
+        .{
+            .name = "integer_cell",
+            .operator = .not_equal,
+            .cell = .{ .integer = 75 },
+            .expected = false,
+        },
+    };
+
+    for (cases) |case| {
+        errdefer std.debug.print("case: {s}\n", .{case.name});
+        const filter: Filter = .{
+            .column = "city",
+            .operator = case.operator,
+            .value = .{ .text = "Paris" },
+        };
+        try std.testing.expectEqual(case.expected, filter.matches(case.cell));
+    }
+}
+
 test "canFilter" {
     const Case = struct {
         name: []const u8,
         value: Value,
+        operator: Operator = .equal,
         column_type: Type,
         expected: bool,
     };
@@ -350,10 +456,37 @@ test "canFilter" {
             .expected = false,
         },
         .{
-            .name = "text_on_text_not_yet",
+            .name = "text_on_text_equal",
             .value = .{ .text = "Paris" },
             .column_type = .text,
+            .expected = true,
+        },
+        .{
+            .name = "text_on_text_not_equal",
+            .value = .{ .text = "Paris" },
+            .operator = .not_equal,
+            .column_type = .text,
+            .expected = true,
+        },
+        .{
+            .name = "text_on_text_less",
+            .value = .{ .text = "Paris" },
+            .operator = .less,
+            .column_type = .text,
             .expected = false,
+        },
+        .{
+            .name = "text_on_integer",
+            .value = .{ .text = "75" },
+            .column_type = .integer,
+            .expected = false,
+        },
+        .{
+            .name = "number_on_integer_less",
+            .value = .{ .integer = 30 },
+            .operator = .less,
+            .column_type = .integer,
+            .expected = true,
         },
         .{
             .name = "empty_value",
@@ -367,7 +500,7 @@ test "canFilter" {
         errdefer std.debug.print("case: {s}\n", .{case.name});
         const filter: Filter = .{
             .column = "age",
-            .operator = .equal,
+            .operator = case.operator,
             .value = case.value,
         };
         try std.testing.expectEqual(

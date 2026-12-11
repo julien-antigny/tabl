@@ -2,11 +2,12 @@ const std = @import("std");
 const tabl = @import("tabl");
 const ParseError = @import("errors.zig").ParseError;
 
-/// Reads a filter written `column operator number`, such as `age > 30`
-/// or `price <= 9.5`.
+/// Reads a filter written `column operator value`, such as `age > 30`,
+/// `price <= 9.5` or `city = Paris`.
 /// The operator is the first `<`, `>`, `=` or `!` of the text: a column
 /// whose name holds one of them cannot be filtered yet. Spaces around the
-/// column and the value do not count. The column points into `text`.
+/// column and the value do not count. The column and a text value point
+/// into `text`.
 pub fn parseFilter(text: []const u8) ParseError!tabl.core.Filter {
     const at = std.mem.indexOfAny(u8, text, "<>=!") orelse
         return ParseError.InvalidFilter;
@@ -27,33 +28,56 @@ pub fn parseFilter(text: []const u8) ParseError!tabl.core.Filter {
     return .{
         .column = column,
         .operator = operator,
-        .value = try parseNumber(value),
+        .value = try parseValue(value),
     };
+}
+
+/// Reads the value of a filter. Between double quotes it is a text, kept
+/// as written: `"Le Mans"`, or `"75001"` to compare with a text column.
+/// Without quotes it is a number when it reads as one, else a text.
+/// A quote anywhere else is refused: there is no escape for it yet.
+fn parseValue(text: []const u8) ParseError!tabl.core.Value {
+    if (text.len == 0) return ParseError.InvalidFilter;
+
+    if (text[0] == '"') {
+        // An empty text would pass no cell: an empty cell has no value.
+        if (text.len < 3 or text[text.len - 1] != '"') {
+            return ParseError.InvalidFilter;
+        }
+        const quoted = text[1 .. text.len - 1];
+        if (std.mem.indexOfScalar(u8, quoted, '"') != null) {
+            return ParseError.InvalidFilter;
+        }
+        return .{ .text = quoted };
+    }
+
+    if (std.mem.indexOfScalar(u8, text, '"') != null) {
+        return ParseError.InvalidFilter;
+    }
+    return parseNumber(text) orelse .{ .text = text };
 }
 
 /// Reads an integer, or else a decimal written with a point or a comma,
 /// like the CSV files themselves. The text keeps to digits, a sign, one
-/// mark and an exponent: `nan`, `inf` or `0x10` are not values to filter
-/// with.
-fn parseNumber(text: []const u8) ParseError!tabl.core.Value {
+/// mark and an exponent: `nan`, `inf` or `0x10` are no numbers, and are
+/// read as texts.
+fn parseNumber(text: []const u8) ?tabl.core.Value {
     if (std.fmt.parseInt(i64, text, 10)) |integer| {
         return .{ .integer = integer };
     } else |_| {}
 
     // A longer text is no number anyone types; the buffer stays small.
     var buffer: [64]u8 = undefined;
-    if (text.len == 0 or text.len > buffer.len) {
-        return ParseError.InvalidFilter;
-    }
+    if (text.len > buffer.len) return null;
     for (text, 0..) |char, i| {
         buffer[i] = switch (char) {
             '0'...'9', '+', '-', '.', 'e', 'E' => char,
             ',' => '.',
-            else => return ParseError.InvalidFilter,
+            else => return null,
         };
     }
     const decimal = std.fmt.parseFloat(f64, buffer[0..text.len]) catch
-        return ParseError.InvalidFilter;
+        return null;
 
     return .{ .decimal = decimal };
 }
@@ -215,28 +239,109 @@ test "parseFilter" {
             .expected = ParseError.InvalidFilter,
         },
         .{
-            .name = "error_not_an_integer",
-            .text = "age > thirty",
-            .expected = ParseError.InvalidFilter,
+            .name = "ok_text",
+            .text = "city = Paris",
+            .expected = .{
+                .column = "city",
+                .operator = .equal,
+                .value = .{ .text = "Paris" },
+            },
         },
         .{
-            .name = "error_two_marks",
-            .text = "price > 9.5.1",
-            .expected = ParseError.InvalidFilter,
+            .name = "ok_text_not_equal",
+            .text = "city != Paris",
+            .expected = .{
+                .column = "city",
+                .operator = .not_equal,
+                .value = .{ .text = "Paris" },
+            },
         },
         .{
-            .name = "error_nan",
+            .name = "ok_text_with_spaces",
+            .text = "city = Le Mans",
+            .expected = .{
+                .column = "city",
+                .operator = .equal,
+                .value = .{ .text = "Le Mans" },
+            },
+        },
+        .{
+            .name = "ok_quoted_text",
+            .text = "city = \"Le Mans\"",
+            .expected = .{
+                .column = "city",
+                .operator = .equal,
+                .value = .{ .text = "Le Mans" },
+            },
+        },
+        .{
+            .name = "ok_quoted_keeps_spaces",
+            .text = "city = \" Paris \"",
+            .expected = .{
+                .column = "city",
+                .operator = .equal,
+                .value = .{ .text = " Paris " },
+            },
+        },
+        .{
+            .name = "ok_quoted_number",
+            .text = "zip = \"75001\"",
+            .expected = .{
+                .column = "zip",
+                .operator = .equal,
+                .value = .{ .text = "75001" },
+            },
+        },
+        .{
+            .name = "ok_quoted_operator",
+            .text = "note = \"a>b\"",
+            .expected = .{
+                .column = "note",
+                .operator = .equal,
+                .value = .{ .text = "a>b" },
+            },
+        },
+        .{
+            .name = "ok_nan_is_text",
             .text = "price > nan",
-            .expected = ParseError.InvalidFilter,
+            .expected = .{
+                .column = "price",
+                .operator = .greater,
+                .value = .{ .text = "nan" },
+            },
         },
         .{
-            .name = "error_inf",
-            .text = "price > inf",
-            .expected = ParseError.InvalidFilter,
-        },
-        .{
-            .name = "error_hexadecimal",
+            .name = "ok_hexadecimal_is_text",
             .text = "price > 0x10",
+            .expected = .{
+                .column = "price",
+                .operator = .greater,
+                .value = .{ .text = "0x10" },
+            },
+        },
+        .{
+            .name = "error_unclosed_quote",
+            .text = "city = \"Paris",
+            .expected = ParseError.InvalidFilter,
+        },
+        .{
+            .name = "error_empty_quotes",
+            .text = "city = \"\"",
+            .expected = ParseError.InvalidFilter,
+        },
+        .{
+            .name = "error_lone_quote",
+            .text = "city = \"",
+            .expected = ParseError.InvalidFilter,
+        },
+        .{
+            .name = "error_quote_inside_quotes",
+            .text = "city = \"Pa\"ris\"",
+            .expected = ParseError.InvalidFilter,
+        },
+        .{
+            .name = "error_quote_without_quotes",
+            .text = "city = Pa\"ris",
             .expected = ParseError.InvalidFilter,
         },
         .{

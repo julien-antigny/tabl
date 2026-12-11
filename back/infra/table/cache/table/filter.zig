@@ -190,40 +190,69 @@ test "getIndexesWithFilter gives the rows that pass, in order" {
 
     const Case = struct {
         name: []const u8,
+        column: []const u8 = "age",
         operator: core.Operator,
-        value: i64,
+        value: core.Value,
         expected: []const u32,
     };
     const cases = [_]Case{
         .{
             .name = "across_blocks",
             .operator = .greater,
-            .value = 30,
+            .value = .{ .integer = 30 },
             .expected = &.{ 0, 3, 4 },
         },
         .{
             .name = "empty_cell_never_passes",
             .operator = .not_equal,
-            .value = 25,
+            .value = .{ .integer = 25 },
             .expected = &.{ 0, 3, 4 },
         },
         .{
             .name = "one_row",
             .operator = .equal,
-            .value = 40,
+            .value = .{ .integer = 40 },
             .expected = &.{3},
         },
         .{
             .name = "on_the_bound",
             .operator = .less_or_equal,
-            .value = 31,
+            .value = .{ .integer = 31 },
             .expected = &.{ 0, 1 },
         },
         .{
             .name = "no_row",
             .operator = .greater,
-            .value = 100,
+            .value = .{ .integer = 100 },
             .expected = &.{},
+        },
+        .{
+            .name = "text_equal",
+            .column = "city",
+            .operator = .equal,
+            .value = .{ .text = "Lille" },
+            .expected = &.{3},
+        },
+        .{
+            // Nice has no age, but a city: it passes.
+            .name = "text_not_equal",
+            .column = "city",
+            .operator = .not_equal,
+            .value = .{ .text = "Paris" },
+            .expected = &.{ 1, 2, 3, 4 },
+        },
+        .{
+            .name = "text_other_case",
+            .column = "city",
+            .operator = .equal,
+            .value = .{ .text = "paris" },
+            .expected = &.{},
+        },
+        .{
+            .name = "decimal_on_integer",
+            .operator = .greater,
+            .value = .{ .decimal = 30.5 },
+            .expected = &.{ 0, 3, 4 },
         },
     };
 
@@ -232,9 +261,9 @@ test "getIndexesWithFilter gives the rows that pass, in order" {
         var diagnostics: core.Diagnostics = .{};
         const indexes = try cache.table().getIndexesWithFilter(
             .{
-                .column = "age",
+                .column = case.column,
                 .operator = case.operator,
-                .value = .{ .integer = case.value },
+                .value = case.value,
             },
             testing.allocator,
             &diagnostics,
@@ -260,6 +289,8 @@ test "getIndexesWithFilter refuses a filter that cannot run" {
     const Case = struct {
         name: []const u8,
         column: []const u8,
+        operator: core.Operator = .equal,
+        value: core.Value = .{ .integer = 1 },
         expected: core.TableError,
     };
     const cases = [_]Case{
@@ -269,8 +300,15 @@ test "getIndexesWithFilter refuses a filter that cannot run" {
             .expected = error.ColumnNotFound,
         },
         .{
-            .name = "text_column",
+            .name = "number_on_text_column",
             .column = "city",
+            .expected = error.ColumnNotFilterable,
+        },
+        .{
+            .name = "text_less",
+            .column = "city",
+            .operator = .less,
+            .value = .{ .text = "Paris" },
             .expected = error.ColumnNotFilterable,
         },
     };
@@ -283,8 +321,8 @@ test "getIndexesWithFilter refuses a filter that cannot run" {
             cache.table().getIndexesWithFilter(
                 .{
                     .column = case.column,
-                    .operator = .equal,
-                    .value = .{ .integer = 1 },
+                    .operator = case.operator,
+                    .value = case.value,
                 },
                 testing.allocator,
                 &diagnostics,
