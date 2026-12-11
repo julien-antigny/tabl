@@ -578,7 +578,7 @@ test "getIndexesWithFilter filters the rows of the imported source" {
     defer cached.close();
     var diagnostics: core.Diagnostics = .{};
     const indexes = try cached.table().getIndexesWithFilter(
-        .{ .column = "id", .operator = .greater, .value = 1 },
+        .{ .column = "id", .operator = .greater, .value = .{ .integer = 1 } },
         testing.allocator,
         &diagnostics,
     );

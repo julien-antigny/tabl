@@ -44,7 +44,7 @@ pub fn getIndexesWithFilter(
     const column = for (columns, 0..) |column, index| {
         if (std.mem.eql(u8, column.name, filter.column)) break index;
     } else return failFilter(error.ColumnNotFound, filter, diagnostics);
-    if (columns[column].type != .integer) {
+    if (!filter.canFilter(columns[column].type)) {
         const err = error.ColumnNotFilterable;
         return failFilter(err, filter, diagnostics);
     }
@@ -101,7 +101,8 @@ fn failFilter(
         ),
         error.ColumnNotFilterable => std.fmt.bufPrint(
             &buffer,
-            "the column \"{s}\" holds no integers: it cannot be filtered yet",
+            "the column \"{s}\" cannot be compared with the value " ++
+                "of the filter",
             .{filter.column},
         ),
         error.OutOfMemory => std.fmt.bufPrint(&buffer, "out of memory", .{}),
@@ -233,7 +234,7 @@ test "getIndexesWithFilter gives the rows that pass, in order" {
             .{
                 .column = "age",
                 .operator = case.operator,
-                .value = case.value,
+                .value = .{ .integer = case.value },
             },
             testing.allocator,
             &diagnostics,
@@ -280,7 +281,11 @@ test "getIndexesWithFilter refuses a filter that cannot run" {
         try testing.expectError(
             case.expected,
             cache.table().getIndexesWithFilter(
-                .{ .column = case.column, .operator = .equal, .value = 1 },
+                .{
+                    .column = case.column,
+                    .operator = .equal,
+                    .value = .{ .integer = 1 },
+                },
                 testing.allocator,
                 &diagnostics,
             ),

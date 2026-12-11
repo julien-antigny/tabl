@@ -1,5 +1,6 @@
 const std = @import("std");
 const Value = @import("value.zig").Value;
+const Type = @import("type/type.zig").Type;
 
 pub const Operator = enum {
     equal,
@@ -14,26 +15,66 @@ pub const Filter = struct {
     /// The name of the column, as the header gives it.
     column: []const u8,
     operator: Operator,
-    value: i64,
+    /// The value the cells are compared with. Only a number lets rows
+    /// pass for now: any other value lets none.
+    value: Value,
 
     /// Whether a cell of the column passes the filter.
     /// An empty cell never passes, whatever the operator: like a null
     /// in SQL, it is neither equal nor different from a value.
-    pub fn matches(self: Filter, value: Value) bool {
-        const integer = switch (value) {
-            .integer => |integer| integer,
-            else => return false,
+    pub fn matches(self: Filter, cell: Value) bool {
+        // Two integers stay integers: a decimal keeps only about 16 digits
+        // and would make two large ids equal.
+        if (cell == .integer and self.value == .integer) {
+            return holds(i64, self.operator, cell.integer, self.value.integer);
+        }
+
+        const decimal = asDecimal(cell) orelse return false;
+        const expected = asDecimal(self.value) orelse return false;
+
+        // A NaN must not pass `!=`: it is not a number to compare with.
+        if (std.math.isNan(decimal) or std.math.isNan(expected)) return false;
+
+        return holds(f64, self.operator, decimal, expected);
+    }
+
+    /// Whether the filter makes sense on a column of this type: its value
+    /// must be comparable with the cells. The same rule as `matches`.
+    pub fn canFilter(self: Filter, column_type: Type) bool {
+        const is_number = switch (self.value) {
+            .integer, .decimal => true,
+            .empty, .boolean, .date, .text => false,
         };
-        return switch (self.operator) {
-            .equal => integer == self.value,
-            .not_equal => integer != self.value,
-            .less => integer < self.value,
-            .less_or_equal => integer <= self.value,
-            .greater => integer > self.value,
-            .greater_or_equal => integer >= self.value,
+
+        const column_is_number = switch (column_type) {
+            .integer, .decimal => true,
+            .boolean, .date, .text => false,
         };
+
+        return is_number and column_is_number;
     }
 };
+
+/// Whether `cell operator expected` is true, with the language operators.
+fn holds(comptime T: type, operator: Operator, cell: T, expected: T) bool {
+    return switch (operator) {
+        .equal => cell == expected,
+        .not_equal => cell != expected,
+        .less => cell < expected,
+        .less_or_equal => cell <= expected,
+        .greater => cell > expected,
+        .greater_or_equal => cell >= expected,
+    };
+}
+
+/// The value as a decimal, or null when it is not a number.
+fn asDecimal(value: Value) ?f64 {
+    return switch (value) {
+        .integer => |integer| @floatFromInt(integer),
+        .decimal => |decimal| decimal,
+        .empty, .boolean, .date, .text => null,
+    };
+}
 
 // Tests
 
@@ -150,8 +191,188 @@ test "matches" {
         const filter: Filter = .{
             .column = "age",
             .operator = case.operator,
-            .value = 30,
+            .value = .{ .integer = 30 },
         };
         try std.testing.expectEqual(case.expected, filter.matches(case.cell));
+    }
+}
+
+test "matches compares integers and decimals" {
+    const Case = struct {
+        name: []const u8,
+        operator: Operator,
+        cell: Value,
+        value: Value,
+        expected: bool,
+    };
+
+    const nan = std.math.nan(f64);
+    const cases = [_]Case{
+        .{
+            .name = "decimal_above_decimal",
+            .operator = .greater,
+            .cell = .{ .decimal = 9.6 },
+            .value = .{ .decimal = 9.5 },
+            .expected = true,
+        },
+        .{
+            .name = "decimal_on_decimal_bound",
+            .operator = .less,
+            .cell = .{ .decimal = 9.5 },
+            .value = .{ .decimal = 9.5 },
+            .expected = false,
+        },
+        .{
+            .name = "negative_decimals",
+            .operator = .less,
+            .cell = .{ .decimal = -0.5 },
+            .value = .{ .decimal = -0.25 },
+            .expected = true,
+        },
+        .{
+            .name = "integer_cell_above_decimal",
+            .operator = .greater,
+            .cell = .{ .integer = 31 },
+            .value = .{ .decimal = 30.5 },
+            .expected = true,
+        },
+        .{
+            .name = "integer_cell_below_decimal",
+            .operator = .greater,
+            .cell = .{ .integer = 30 },
+            .value = .{ .decimal = 30.5 },
+            .expected = false,
+        },
+        .{
+            .name = "decimal_cell_equal_integer",
+            .operator = .equal,
+            .cell = .{ .decimal = 30.0 },
+            .value = .{ .integer = 30 },
+            .expected = true,
+        },
+        .{
+            .name = "decimal_cell_above_integer",
+            .operator = .greater_or_equal,
+            .cell = .{ .decimal = 30.1 },
+            .value = .{ .integer = 30 },
+            .expected = true,
+        },
+        .{
+            .name = "nan_cell_not_equal",
+            .operator = .not_equal,
+            .cell = .{ .decimal = nan },
+            .value = .{ .decimal = 1 },
+            .expected = false,
+        },
+        .{
+            .name = "nan_cell_less",
+            .operator = .less,
+            .cell = .{ .decimal = nan },
+            .value = .{ .integer = 1 },
+            .expected = false,
+        },
+        .{
+            .name = "empty_cell",
+            .operator = .not_equal,
+            .cell = .empty,
+            .value = .{ .decimal = 1 },
+            .expected = false,
+        },
+        .{
+            .name = "text_value",
+            .operator = .not_equal,
+            .cell = .{ .integer = 1 },
+            .value = .{ .text = "1" },
+            .expected = false,
+        },
+    };
+
+    for (cases) |case| {
+        errdefer std.debug.print("case: {s}\n", .{case.name});
+        const filter: Filter = .{
+            .column = "price",
+            .operator = case.operator,
+            .value = case.value,
+        };
+        try std.testing.expectEqual(case.expected, filter.matches(case.cell));
+    }
+}
+
+test "canFilter" {
+    const Case = struct {
+        name: []const u8,
+        value: Value,
+        column_type: Type,
+        expected: bool,
+    };
+
+    const cases = [_]Case{
+        .{
+            .name = "integer_on_integer",
+            .value = .{ .integer = 30 },
+            .column_type = .integer,
+            .expected = true,
+        },
+        .{
+            .name = "integer_on_text",
+            .value = .{ .integer = 30 },
+            .column_type = .text,
+            .expected = false,
+        },
+        .{
+            .name = "integer_on_date",
+            .value = .{ .integer = 30 },
+            .column_type = .date,
+            .expected = false,
+        },
+        .{
+            .name = "integer_on_decimal",
+            .value = .{ .integer = 30 },
+            .column_type = .decimal,
+            .expected = true,
+        },
+        .{
+            .name = "decimal_on_decimal",
+            .value = .{ .decimal = 9.5 },
+            .column_type = .decimal,
+            .expected = true,
+        },
+        .{
+            .name = "decimal_on_integer",
+            .value = .{ .decimal = 30.5 },
+            .column_type = .integer,
+            .expected = true,
+        },
+        .{
+            .name = "decimal_on_text",
+            .value = .{ .decimal = 9.5 },
+            .column_type = .text,
+            .expected = false,
+        },
+        .{
+            .name = "text_on_text_not_yet",
+            .value = .{ .text = "Paris" },
+            .column_type = .text,
+            .expected = false,
+        },
+        .{
+            .name = "empty_value",
+            .value = .empty,
+            .column_type = .integer,
+            .expected = false,
+        },
+    };
+
+    for (cases) |case| {
+        errdefer std.debug.print("case: {s}\n", .{case.name});
+        const filter: Filter = .{
+            .column = "age",
+            .operator = .equal,
+            .value = case.value,
+        };
+        try std.testing.expectEqual(
+            case.expected,
+            filter.canFilter(case.column_type),
+        );
     }
 }

@@ -21,7 +21,7 @@ const usage =
     \\  --decimal-comma   decimals use a comma: 1,5
     \\  --sample <rows>   infer the types from the first rows only
     \\  --filter <filter> only the rows that pass, such as "age > 30":
-    \\                    an integer column, then <, <=, >, >=, = or !=
+    \\                    a number column, then <, <=, >, >=, = or !=
     \\
 ;
 

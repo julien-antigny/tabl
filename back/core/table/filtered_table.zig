@@ -144,7 +144,7 @@ test "shows only the rows that pass, in order" {
     var diagnostics: Diagnostics = .{};
     var filtered: FilteredTable = try .new(
         inner.table(),
-        .{ .column = "age", .operator = .greater, .value = 30 },
+        .{ .column = "age", .operator = .greater, .value = .{ .integer = 30 } },
         testing.allocator,
         &diagnostics,
     );
@@ -167,7 +167,7 @@ test "keeps the header and the state of the table" {
     var diagnostics: Diagnostics = .{};
     var filtered: FilteredTable = try .new(
         inner.table(),
-        .{ .column = "age", .operator = .equal, .value = 40 },
+        .{ .column = "age", .operator = .equal, .value = .{ .integer = 40 } },
         testing.allocator,
         &diagnostics,
     );
@@ -186,7 +186,11 @@ test "a filter that keeps no row gives an empty table" {
     var diagnostics: Diagnostics = .{};
     var filtered: FilteredTable = try .new(
         inner.table(),
-        .{ .column = "age", .operator = .greater, .value = 100 },
+        .{
+            .column = "age",
+            .operator = .greater,
+            .value = .{ .integer = 100 },
+        },
         testing.allocator,
         &diagnostics,
     );
@@ -200,7 +204,7 @@ test "new fails like the table" {
     var diagnostics: Diagnostics = .{};
     try testing.expectError(error.ColumnNotFound, FilteredTable.new(
         inner.table(),
-        .{ .column = "price", .operator = .equal, .value = 1 },
+        .{ .column = "price", .operator = .equal, .value = .{ .integer = 1 } },
         testing.allocator,
         &diagnostics,
     ));
@@ -213,7 +217,7 @@ test "a filter on a filtered table keeps the rows that pass both" {
     // Rows 0, 3 and 4 of the table: Paris, Lille, Brest.
     var filtered: FilteredTable = try .new(
         inner.table(),
-        .{ .column = "age", .operator = .greater, .value = 30 },
+        .{ .column = "age", .operator = .greater, .value = .{ .integer = 30 } },
         testing.allocator,
         &diagnostics,
     );
@@ -221,7 +225,7 @@ test "a filter on a filtered table keeps the rows that pass both" {
 
     // Below 40: Paris (31) and Brest (35), rows 0 and 2 of the view.
     const positions = try filtered.table().getIndexesWithFilter(
-        .{ .column = "age", .operator = .less, .value = 40 },
+        .{ .column = "age", .operator = .less, .value = .{ .integer = 40 } },
         testing.allocator,
         &diagnostics,
     );
