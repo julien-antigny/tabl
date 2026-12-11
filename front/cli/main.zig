@@ -20,8 +20,10 @@ const usage =
     \\options of page:
     \\  --decimal-comma   decimals use a comma: 1,5
     \\  --sample <rows>   infer the types from the first rows only
-    \\  --filter <filter> only the rows that pass, such as "age > 30":
-    \\                    a number column, then <, <=, >, >=, = or !=
+    \\  --filter <filter> only the rows that pass, such as "age > 30"
+    \\                    or "city = Paris": <, <=, >, >=, = or != on
+    \\                    numbers, = or != on texts; quotes keep a text
+    \\                    as written: zip = "75001"
     \\
 ;
 
@@ -44,21 +46,21 @@ pub fn main(init: std.process.Init) !void {
         std.process.exit(2);
     };
 
-    var diagnostics: tabl.core.diagnostic.Diagnostics = .{};
+    var diags: tabl.core.diagnostic.Diagnostics = .{};
     const result = switch (current) {
-        .scan => |scan| run.scan(init, scan, out, &diagnostics),
-        .page => |page| run.page(init, page, out, err_out, &diagnostics),
-        .preview => |preview| run.preview(init, preview, out, &diagnostics),
+        .scan => |scan| run.scan(init, scan, out, &diags),
+        .page => |page| run.page(init, page, out, err_out, &diags),
+        .preview => |preview| run.preview(init, preview, out, &diags),
         .cache => |cache| switch (cache) {
-            .list => |list| run.listCaches(init, list, out, err_out, &diagnostics),
-            .delete => |delete| run.deleteCache(init, delete, err_out, &diagnostics),
-            .clear => |clear| run.clearCaches(init, clear, err_out, &diagnostics),
+            .list => |list| run.listCaches(init, list, out, err_out, &diags),
+            .delete => |delete| run.deleteCache(init, delete, err_out, &diags),
+            .clear => |clear| run.clearCaches(init, clear, err_out, &diags),
         },
     };
 
     result catch |err| {
         try out.flush();
-        if (diagnostics.last()) |diagnostic| {
+        if (diags.last()) |diagnostic| {
             try report.print(err_out, diagnostic);
         } else {
             try err_out.print("error: {t}\n", .{err});
