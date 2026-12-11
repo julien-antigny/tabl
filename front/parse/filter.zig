@@ -34,7 +34,8 @@ pub fn parseFilter(text: []const u8) ParseError!tabl.core.Filter {
 
 /// Reads the value of a filter. Between double quotes it is a text, kept
 /// as written: `"Le Mans"`, or `"75001"` to compare with a text column.
-/// Without quotes it is a number when it reads as one, else a text.
+/// Without quotes it is a boolean (`true` or `false`, in any case), a
+/// number when it reads as one, else a text.
 /// A quote anywhere else is refused: there is no escape for it yet.
 fn parseValue(text: []const u8) ParseError!tabl.core.Value {
     if (text.len == 0) return ParseError.InvalidFilter;
@@ -53,6 +54,11 @@ fn parseValue(text: []const u8) ParseError!tabl.core.Value {
 
     if (std.mem.indexOfScalar(u8, text, '"') != null) {
         return ParseError.InvalidFilter;
+    }
+    // The same words as in the CSV files, so that `TRUE` finds what the
+    // import read as a boolean.
+    if (tabl.core.parseBoolean(text)) |boolean| {
+        return .{ .boolean = boolean };
     }
     return parseNumber(text) orelse .{ .text = text };
 }
@@ -317,6 +323,42 @@ test "parseFilter" {
                 .column = "price",
                 .operator = .greater,
                 .value = .{ .text = "0x10" },
+            },
+        },
+        .{
+            .name = "ok_boolean_true",
+            .text = "active = true",
+            .expected = .{
+                .column = "active",
+                .operator = .equal,
+                .value = .{ .boolean = true },
+            },
+        },
+        .{
+            .name = "ok_boolean_any_case",
+            .text = "active != FALSE",
+            .expected = .{
+                .column = "active",
+                .operator = .not_equal,
+                .value = .{ .boolean = false },
+            },
+        },
+        .{
+            .name = "ok_quoted_boolean_is_text",
+            .text = "word = \"true\"",
+            .expected = .{
+                .column = "word",
+                .operator = .equal,
+                .value = .{ .text = "true" },
+            },
+        },
+        .{
+            .name = "ok_longer_word_is_text",
+            .text = "word = truer",
+            .expected = .{
+                .column = "word",
+                .operator = .equal,
+                .value = .{ .text = "truer" },
             },
         },
         .{
