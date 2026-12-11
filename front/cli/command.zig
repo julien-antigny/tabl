@@ -105,7 +105,7 @@ pub fn messageOf(err: CliError) []const u8 {
         CliError.InvalidNumber => "invalid number",
         CliError.UnknownOption => "unknown option",
         CliError.InvalidFilter => "invalid filter (expected: column " ++
-            "operator number, such as \"age > 30\")",
+            "operator value, such as \"age > 30\" or \"city = Paris\")",
     };
 }
 
