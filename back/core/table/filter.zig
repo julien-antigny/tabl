@@ -25,6 +25,14 @@ pub const Filter = struct {
             return matchesText(self.operator, cell.text, self.value.text);
         }
 
+        if (cell == .boolean and self.value == .boolean) {
+            return matchesBoolean(
+                self.operator,
+                cell.boolean,
+                self.value.boolean,
+            );
+        }
+
         // Two integers stay integers: a decimal keeps only about 16 digits
         // and would make two large ids equal.
         if (cell == .integer and self.value == .integer) {
@@ -58,14 +66,19 @@ pub const Filter = struct {
             return true;
         }
 
-        // Text
+        // Text and boolean: only equal or different.
         const is_equality = switch (self.operator) {
             .equal, .not_equal => true,
             .less, .less_or_equal, .greater, .greater_or_equal => false,
         };
 
         const is_text = self.value == .text;
-        return is_text and column_type == .text and is_equality;
+        if (is_text and column_type == .text and is_equality) {
+            return true;
+        }
+
+        const is_boolean = self.value == .boolean;
+        return is_boolean and column_type == .boolean and is_equality;
     }
 };
 
@@ -79,6 +92,16 @@ fn matchesText(
     return switch (operator) {
         .equal => std.mem.eql(u8, cell, expected),
         .not_equal => !std.mem.eql(u8, cell, expected),
+        .less, .less_or_equal, .greater, .greater_or_equal => false,
+    };
+}
+
+/// A boolean is only equal or different: `false < true` would mean nothing
+/// to whom reads the filter.
+fn matchesBoolean(operator: Operator, cell: bool, expected: bool) bool {
+    return switch (operator) {
+        .equal => cell == expected,
+        .not_equal => cell != expected,
         .less, .less_or_equal, .greater, .greater_or_equal => false,
     };
 }
@@ -403,6 +426,71 @@ test "matches compares texts" {
     }
 }
 
+test "matches compares booleans" {
+    const Case = struct {
+        name: []const u8,
+        operator: Operator,
+        cell: Value,
+        expected: bool,
+    };
+
+    // The filter value is always true.
+    const cases = [_]Case{
+        .{
+            .name = "equal_same",
+            .operator = .equal,
+            .cell = .{ .boolean = true },
+            .expected = true,
+        },
+        .{
+            .name = "equal_other",
+            .operator = .equal,
+            .cell = .{ .boolean = false },
+            .expected = false,
+        },
+        .{
+            .name = "not_equal_same",
+            .operator = .not_equal,
+            .cell = .{ .boolean = true },
+            .expected = false,
+        },
+        .{
+            .name = "not_equal_other",
+            .operator = .not_equal,
+            .cell = .{ .boolean = false },
+            .expected = true,
+        },
+        .{
+            .name = "less_never",
+            .operator = .less,
+            .cell = .{ .boolean = false },
+            .expected = false,
+        },
+        .{
+            .name = "empty_not_equal",
+            .operator = .not_equal,
+            .cell = .empty,
+            .expected = false,
+        },
+        .{
+            .name = "text_cell",
+            .operator = .equal,
+            .cell = .{ .text = "true" },
+            .expected = false,
+        },
+    };
+
+    for (cases) |case| {
+        errdefer std.debug.print("case: {s}\n", .{case.name});
+        const filter: Filter = .{
+            .column = "active",
+            .operator = case.operator,
+            .value = .{ .boolean = true },
+        };
+        try std.testing.expectEqual(case.expected, filter.matches(case.cell));
+    }
+}
+
 test "canFilter" {
     const Case = struct {
         name: []const u8,
@@ -487,6 +575,38 @@ test "canFilter" {
             .operator = .less,
             .column_type = .integer,
             .expected = true,
+        },
+        .{
+            .name = "boolean_on_boolean_equal",
+            .value = .{ .boolean = true },
+            .column_type = .boolean,
+            .expected = true,
+        },
+        .{
+            .name = "boolean_on_boolean_not_equal",
+            .value = .{ .boolean = false },
+            .operator = .not_equal,
+            .column_type = .boolean,
+            .expected = true,
+        },
+        .{
+            .name = "boolean_on_boolean_less",
+            .value = .{ .boolean = true },
+            .operator = .less,
+            .column_type = .boolean,
+            .expected = false,
+        },
+        .{
+            .name = "boolean_on_text",
+            .value = .{ .boolean = true },
+            .column_type = .text,
+            .expected = false,
+        },
+        .{
+            .name = "text_on_boolean",
+            .value = .{ .text = "true" },
+            .column_type = .boolean,
+            .expected = false,
         },
         .{
             .name = "empty_value",

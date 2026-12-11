@@ -42,3 +42,4 @@ pub const CalendarDate = @import("core/table/type/calendar.zig").CalendarDate;
 pub const TypeInference = @import("core/table/type/inference.zig").TypeInference;
 pub const Candidates = @import("core/table/type/inference.zig").Candidates;
 pub const convert = @import("core/table/type/convert.zig").convert;
+pub const parseBoolean = @import("core/table/type/parse_boolean.zig").parseBoolean;

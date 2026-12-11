@@ -22,8 +22,8 @@ const usage =
     \\  --sample <rows>   infer the types from the first rows only
     \\  --filter <filter> only the rows that pass, such as "age > 30"
     \\                    or "city = Paris": <, <=, >, >=, = or != on
-    \\                    numbers, = or != on texts; quotes keep a text
-    \\                    as written: zip = "75001"
+    \\                    numbers, = or != on texts and booleans; quotes
+    \\                    keep a text as written: zip = "75001"
     \\
 ;
 
