@@ -3,8 +3,8 @@ const core = @import("../../../../core.zig");
 const ImportError = @import("errors.zig").ImportError;
 const ImportOptions = @import("import.zig").ImportOptions;
 const sum = @import("utils.zig").sum;
-const Slots = @import("utils.zig").Slots;
-const runAll = @import("utils.zig").runAll;
+const Slots = @import("../../parallel.zig").Slots;
+const runAll = @import("../../parallel.zig").runAll;
 
 /// What the copy tasks share. Each part is taken by a single task.
 const Parts = struct {

@@ -1,7 +1,7 @@
 const std = @import("std");
 const core = @import("../../../core.zig");
 const CsvReader = @import("../csv/reader.zig").CsvReader;
-const CacheTable = @import("../cache/table.zig").CacheTable;
+const CacheTable = @import("../cache/table/table.zig").CacheTable;
 const CacheWriter = @import("../cache/writer.zig").CacheWriter;
 const CacheOptions = @import("../cache/meta.zig").Options;
 const TablCacheRepository = @import("../cache/repository.zig").TablCacheRepository;
@@ -67,6 +67,7 @@ pub const CachedTable = struct {
                 .rowCount = rowCount,
                 .value = value,
                 .freshness = freshness,
+                .getIndexesWithFilter = getIndexesWithFilter,
             },
         };
     }
@@ -104,6 +105,21 @@ pub const CachedTable = struct {
         const self: *CachedTable = @ptrCast(@alignCast(ptr));
         try self.open(diagnostics);
         return self.inner.?.table().freshness(diagnostics);
+    }
+
+    fn getIndexesWithFilter(
+        ptr: *anyopaque,
+        filter: core.Filter,
+        allocator: std.mem.Allocator,
+        diagnostics: *core.Diagnostics,
+    ) core.TableError![]u32 {
+        const self: *CachedTable = @ptrCast(@alignCast(ptr));
+        try self.open(diagnostics);
+        return self.inner.?.table().getIndexesWithFilter(
+            filter,
+            allocator,
+            diagnostics,
+        );
     }
 
     /// The first answer, success or error, is kept for the next calls.
@@ -551,4 +567,23 @@ test "import translates a type mismatch and stacks its diagnostic" {
     const latest = diagnostics.last().?;
     try testing.expectEqual(error.TypeMismatch, latest.kind);
     try testing.expect(latest.cause != null);
+}
+
+test "getIndexesWithFilter filters the rows of the imported source" {
+    var fixture: Fixture = try .init();
+    defer fixture.deinit();
+    try fixture.writeSource(Fixture.rows);
+
+    var cached = fixture.table(Fixture.source, .{});
+    defer cached.close();
+    var diagnostics: core.Diagnostics = .{};
+    const indexes = try cached.table().getIndexesWithFilter(
+        .{ .column = "id", .operator = .greater, .value = 1 },
+        testing.allocator,
+        &diagnostics,
+    );
+    defer testing.allocator.free(indexes);
+
+    try testing.expectEqualSlices(u32, &.{1}, indexes);
+    try testing.expectEqual(0, diagnostics.size);
 }

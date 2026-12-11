@@ -1,6 +1,7 @@
 const std = @import("std");
 const tabl = @import("tabl");
 const CliError = @import("errors.zig").CliError;
+const parseFilter = @import("parse").parseFilter;
 
 pub const Command = union(enum) {
     scan: ScanCommand,
@@ -18,6 +19,14 @@ pub const PageCommand = struct {
     first_row: u64,
     limit: u32,
     options: tabl.infra.ImportOptions = .{},
+    /// Only the rows that pass are shown; `first_row` counts among them.
+    filter: ?tabl.core.Filter = null,
+};
+
+/// What follows the arguments of `page`, in any order.
+const PageOptions = struct {
+    import: tabl.infra.ImportOptions = .{},
+    filter: ?tabl.core.Filter = null,
 };
 
 pub const PreviewCommand = struct {
@@ -52,11 +61,13 @@ pub fn parse(args: []const [:0]const u8) CliError!Command {
 
     if (std.mem.eql(u8, name, "page")) {
         if (args.len < 5) return CliError.MissingArguments;
+        const options = try parsePageOptions(args[5..]);
         return .{ .page = .{
             .csv_path = args[2],
             .first_row = try parseNumber(u64, args[3]),
             .limit = try parseNumber(u32, args[4]),
-            .options = try parseImportOptions(args[5..]),
+            .options = options.import,
+            .filter = options.filter,
         } };
     }
 
@@ -93,22 +104,30 @@ pub fn messageOf(err: CliError) []const u8 {
         CliError.MissingArguments => "missing arguments",
         CliError.InvalidNumber => "invalid number",
         CliError.UnknownOption => "unknown option",
+        CliError.InvalidFilter => "invalid filter (expected: column " ++
+            "operator integer, such as \"age > 30\")",
     };
 }
 
-/// Reads the import options that follow the arguments of a command,
-/// in any order.
-fn parseImportOptions(args: []const [:0]const u8) CliError!tabl.infra.ImportOptions {
-    var options: tabl.infra.ImportOptions = .{};
+/// Reads the options that follow the arguments of `page`, in any order.
+fn parsePageOptions(args: []const [:0]const u8) CliError!PageOptions {
+    var options: PageOptions = .{};
     var index: usize = 0;
     while (index < args.len) : (index += 1) {
         const option = args[index];
         if (std.mem.eql(u8, option, "--decimal-comma")) {
-            options.decimal_mark = .comma;
+            options.import.decimal_mark = .comma;
         } else if (std.mem.eql(u8, option, "--sample")) {
             index += 1;
             if (index == args.len) return CliError.MissingArguments;
-            options.sample_rows = try parseNumber(u64, args[index]);
+            options.import.sample_rows = try parseNumber(u64, args[index]);
+        } else if (std.mem.eql(u8, option, "--filter")) {
+            index += 1;
+            if (index == args.len) return CliError.MissingArguments;
+            options.filter = parseFilter(args[index]) catch |err|
+                switch (err) {
+                    error.InvalidFilter => return CliError.InvalidFilter,
+                };
         } else {
             return CliError.UnknownOption;
         }
@@ -188,6 +207,50 @@ test "parse" {
             .name = "error_page_sample_not_a_number",
             .args = &.{ "tabl", "page", "sales.csv", "0", "20", "--sample", "all" },
             .expected = CliError.InvalidNumber,
+        },
+        .{
+            .name = "ok_page_filter",
+            .args = &.{
+                "tabl",
+                "page",
+                "sales.csv",
+                "0",
+                "20",
+                "--filter",
+                "age > 30",
+                "--decimal-comma",
+            },
+            .expected = .{
+                .page = .{
+                    .csv_path = "sales.csv",
+                    .first_row = 0,
+                    .limit = 20,
+                    .options = .{ .decimal_mark = .comma },
+                    .filter = .{
+                        .column = "age",
+                        .operator = .greater,
+                        .value = 30,
+                    },
+                },
+            },
+        },
+        .{
+            .name = "error_page_filter_without_text",
+            .args = &.{ "tabl", "page", "sales.csv", "0", "20", "--filter" },
+            .expected = CliError.MissingArguments,
+        },
+        .{
+            .name = "error_page_invalid_filter",
+            .args = &.{
+                "tabl",
+                "page",
+                "sales.csv",
+                "0",
+                "20",
+                "--filter",
+                "age is 30",
+            },
+            .expected = CliError.InvalidFilter,
         },
         .{
             .name = "error_page_unknown_option",
