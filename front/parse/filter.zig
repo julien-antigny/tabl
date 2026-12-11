@@ -2,7 +2,8 @@ const std = @import("std");
 const tabl = @import("tabl");
 const ParseError = @import("errors.zig").ParseError;
 
-/// Reads a filter written `column operator integer`, such as `age > 30`.
+/// Reads a filter written `column operator number`, such as `age > 30`
+/// or `price <= 9.5`.
 /// The operator is the first `<`, `>`, `=` or `!` of the text: a column
 /// whose name holds one of them cannot be filtered yet. Spaces around the
 /// column and the value do not count. The column points into `text`.
@@ -26,9 +27,35 @@ pub fn parseFilter(text: []const u8) ParseError!tabl.core.Filter {
     return .{
         .column = column,
         .operator = operator,
-        .value = std.fmt.parseInt(i64, value, 10) catch
-            return ParseError.InvalidFilter,
+        .value = try parseNumber(value),
     };
+}
+
+/// Reads an integer, or else a decimal written with a point or a comma,
+/// like the CSV files themselves. The text keeps to digits, a sign, one
+/// mark and an exponent: `nan`, `inf` or `0x10` are not values to filter
+/// with.
+fn parseNumber(text: []const u8) ParseError!tabl.core.Value {
+    if (std.fmt.parseInt(i64, text, 10)) |integer| {
+        return .{ .integer = integer };
+    } else |_| {}
+
+    // A longer text is no number anyone types; the buffer stays small.
+    var buffer: [64]u8 = undefined;
+    if (text.len == 0 or text.len > buffer.len) {
+        return ParseError.InvalidFilter;
+    }
+    for (text, 0..) |char, i| {
+        buffer[i] = switch (char) {
+            '0'...'9', '+', '-', '.', 'e', 'E' => char,
+            ',' => '.',
+            else => return ParseError.InvalidFilter,
+        };
+    }
+    const decimal = std.fmt.parseFloat(f64, buffer[0..text.len]) catch
+        return ParseError.InvalidFilter;
+
+    return .{ .decimal = decimal };
 }
 
 // Tests
@@ -47,7 +74,7 @@ test "parseFilter" {
             .expected = .{
                 .column = "age",
                 .operator = .greater,
-                .value = 30,
+                .value = .{ .integer = 30 },
             },
         },
         .{
@@ -56,7 +83,7 @@ test "parseFilter" {
             .expected = .{
                 .column = "age",
                 .operator = .greater,
-                .value = 30,
+                .value = .{ .integer = 30 },
             },
         },
         .{
@@ -65,7 +92,7 @@ test "parseFilter" {
             .expected = .{
                 .column = "age",
                 .operator = .greater_or_equal,
-                .value = 30,
+                .value = .{ .integer = 30 },
             },
         },
         .{
@@ -74,7 +101,7 @@ test "parseFilter" {
             .expected = .{
                 .column = "age",
                 .operator = .less,
-                .value = 30,
+                .value = .{ .integer = 30 },
             },
         },
         .{
@@ -83,7 +110,7 @@ test "parseFilter" {
             .expected = .{
                 .column = "age",
                 .operator = .less_or_equal,
-                .value = 30,
+                .value = .{ .integer = 30 },
             },
         },
         .{
@@ -92,7 +119,7 @@ test "parseFilter" {
             .expected = .{
                 .column = "age",
                 .operator = .equal,
-                .value = 30,
+                .value = .{ .integer = 30 },
             },
         },
         .{
@@ -101,7 +128,7 @@ test "parseFilter" {
             .expected = .{
                 .column = "age",
                 .operator = .equal,
-                .value = 30,
+                .value = .{ .integer = 30 },
             },
         },
         .{
@@ -110,7 +137,7 @@ test "parseFilter" {
             .expected = .{
                 .column = "age",
                 .operator = .not_equal,
-                .value = 30,
+                .value = .{ .integer = 30 },
             },
         },
         .{
@@ -119,7 +146,7 @@ test "parseFilter" {
             .expected = .{
                 .column = "balance",
                 .operator = .less,
-                .value = -5,
+                .value = .{ .integer = -5 },
             },
         },
         .{
@@ -128,7 +155,43 @@ test "parseFilter" {
             .expected = .{
                 .column = "zip code",
                 .operator = .equal,
-                .value = 75001,
+                .value = .{ .integer = 75001 },
+            },
+        },
+        .{
+            .name = "ok_decimal_point",
+            .text = "price > 9.5",
+            .expected = .{
+                .column = "price",
+                .operator = .greater,
+                .value = .{ .decimal = 9.5 },
+            },
+        },
+        .{
+            .name = "ok_decimal_comma",
+            .text = "price > 9,5",
+            .expected = .{
+                .column = "price",
+                .operator = .greater,
+                .value = .{ .decimal = 9.5 },
+            },
+        },
+        .{
+            .name = "ok_negative_decimal",
+            .text = "balance < -0.5",
+            .expected = .{
+                .column = "balance",
+                .operator = .less,
+                .value = .{ .decimal = -0.5 },
+            },
+        },
+        .{
+            .name = "ok_exponent",
+            .text = "price < 1e3",
+            .expected = .{
+                .column = "price",
+                .operator = .less,
+                .value = .{ .decimal = 1000 },
             },
         },
         .{
@@ -154,6 +217,26 @@ test "parseFilter" {
         .{
             .name = "error_not_an_integer",
             .text = "age > thirty",
+            .expected = ParseError.InvalidFilter,
+        },
+        .{
+            .name = "error_two_marks",
+            .text = "price > 9.5.1",
+            .expected = ParseError.InvalidFilter,
+        },
+        .{
+            .name = "error_nan",
+            .text = "price > nan",
+            .expected = ParseError.InvalidFilter,
+        },
+        .{
+            .name = "error_inf",
+            .text = "price > inf",
+            .expected = ParseError.InvalidFilter,
+        },
+        .{
+            .name = "error_hexadecimal",
+            .text = "price > 0x10",
             .expected = ParseError.InvalidFilter,
         },
         .{

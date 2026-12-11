@@ -105,7 +105,7 @@ pub fn messageOf(err: CliError) []const u8 {
         CliError.InvalidNumber => "invalid number",
         CliError.UnknownOption => "unknown option",
         CliError.InvalidFilter => "invalid filter (expected: column " ++
-            "operator integer, such as \"age > 30\")",
+            "operator number, such as \"age > 30\")",
     };
 }
 
@@ -229,7 +229,7 @@ test "parse" {
                     .filter = .{
                         .column = "age",
                         .operator = .greater,
-                        .value = 30,
+                        .value = .{ .integer = 30 },
                     },
                 },
             },
