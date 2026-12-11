@@ -9,6 +9,7 @@ const Preparation = table_port.Preparation;
 const TableError = @import("errors.zig").TableError;
 const Value = @import("value.zig").Value;
 const Filter = @import("filter.zig").Filter;
+const Type = @import("type/type.zig").Type;
 
 pub const MockTable = struct {
     names: []const []const u8,
@@ -65,8 +66,8 @@ pub const MockTable = struct {
     }
 
     /// Reads the rows one by one: the simplest way, for the tests of the
-    /// callers. The mock knows no column types: a cell that is neither
-    /// empty nor an integer makes the column not filterable.
+    /// callers. The mock knows no column types: it asks the filter about
+    /// the type of each cell that is not empty.
     fn getIndexesWithFilter(
         ptr: *anyopaque,
         filter: Filter,
@@ -86,9 +87,10 @@ pub const MockTable = struct {
         errdefer indexes.deinit(allocator);
         for (self.rows, 0..) |row, index| {
             const cell = row.values[column];
-            switch (cell) {
-                .empty, .integer => {},
-                else => return fail(error.ColumnNotFilterable, diagnostics),
+            if (typeOf(cell)) |cell_type| {
+                if (!filter.canFilter(cell_type)) {
+                    return fail(error.ColumnNotFilterable, diagnostics);
+                }
             }
             if (filter.matches(cell)) {
                 try indexes.append(allocator, @intCast(index));
@@ -117,4 +119,16 @@ fn fail(err: TableError, diagnostics: *Diagnostics) TableError {
         .message = "mock: cannot filter",
     });
     return err;
+}
+
+/// The type of a cell; an empty cell has none.
+fn typeOf(cell: Value) ?Type {
+    return switch (cell) {
+        .empty => null,
+        .integer => .integer,
+        .decimal => .decimal,
+        .boolean => .boolean,
+        .date => .date,
+        .text => .text,
+    };
 }
