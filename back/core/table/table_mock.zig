@@ -8,6 +8,7 @@ const Freshness = table_port.Freshness;
 const Preparation = table_port.Preparation;
 const TableError = @import("errors.zig").TableError;
 const Value = @import("value.zig").Value;
+const Filter = @import("filter.zig").Filter;
 
 pub const MockTable = struct {
     names: []const []const u8,
@@ -26,6 +27,7 @@ pub const MockTable = struct {
                 .rowCount = rowCount,
                 .value = value,
                 .freshness = freshness,
+                .getIndexesWithFilter = getIndexesWithFilter,
             },
         };
     }
@@ -62,6 +64,39 @@ pub const MockTable = struct {
         return self.status;
     }
 
+    /// Reads the rows one by one: the simplest way, for the tests of the
+    /// callers. The mock knows no column types: a cell that is neither
+    /// empty nor an integer makes the column not filterable.
+    fn getIndexesWithFilter(
+        ptr: *anyopaque,
+        filter: Filter,
+        allocator: std.mem.Allocator,
+        diagnostics: *Diagnostics,
+    ) TableError![]u32 {
+        const self: *MockTable = @ptrCast(@alignCast(ptr));
+        try self.open(diagnostics);
+
+        const column = for (self.names, 0..) |name, index| {
+            if (std.mem.eql(u8, name, filter.column)) break index;
+        } else {
+            return fail(error.ColumnNotFound, diagnostics);
+        };
+
+        var indexes: std.ArrayList(u32) = .empty;
+        errdefer indexes.deinit(allocator);
+        for (self.rows, 0..) |row, index| {
+            const cell = row.values[column];
+            switch (cell) {
+                .empty, .integer => {},
+                else => return fail(error.ColumnNotFilterable, diagnostics),
+            }
+            if (filter.matches(cell)) {
+                try indexes.append(allocator, @intCast(index));
+            }
+        }
+        return indexes.toOwnedSlice(allocator);
+    }
+
     fn open(self: *MockTable, diagnostics: *Diagnostics) TableError!void {
         if (self.failure) |failure| {
             diagnostics.push(.{
@@ -74,3 +109,12 @@ pub const MockTable = struct {
         self.opened = true;
     }
 };
+
+fn fail(err: TableError, diagnostics: *Diagnostics) TableError {
+    diagnostics.push(.{
+        .layer = .infra,
+        .kind = err,
+        .message = "mock: cannot filter",
+    });
+    return err;
+}

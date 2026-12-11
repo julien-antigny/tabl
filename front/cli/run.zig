@@ -58,7 +58,20 @@ pub fn page(
 
     // Imports the file on the first call, or after it has changed.
     const start: std.Io.Timestamp = .now(init.io, .awake);
-    const result = try tabl.app.Page.new(cached.table()).run(
+
+    // With a filter, the page reads the rows that pass: the filter runs
+    // once, then the page is a jump into their list.
+    var filtered: ?tabl.core.FilteredTable = null;
+    defer if (filtered) |*filtered_table| filtered_table.deinit();
+    if (command.filter) |filter| {
+        filtered = try .new(cached.table(), filter, init.gpa, diagnostics);
+    }
+    const table = if (filtered) |*filtered_table|
+        filtered_table.table()
+    else
+        cached.table();
+
+    const result = try tabl.app.Page.new(table).run(
         command.first_row,
         command.limit,
         init.gpa,
@@ -72,20 +85,35 @@ pub fn page(
         out,
         result.names,
         result.rows,
-        result.first_row,
+        rowNumbers(filtered, result.first_row, result.rows.len),
     );
 
+    // With a filter, `total_rows` counts the rows that pass.
+    const nb_rows_in_file: ?u32 = if (filtered != null)
+        try cached.table().rowCount(diagnostics)
+    else
+        null;
     if (result.rows.len == 0) {
-        try err_out.print(
-            "no rows (the table has {d} rows)",
-            .{result.total_rows},
-        );
+        if (nb_rows_in_file) |nb_rows| {
+            try err_out.print(
+                "no rows ({d} of {d} pass the filter)",
+                .{ result.total_rows, nb_rows },
+            );
+        } else {
+            try err_out.print(
+                "no rows (the table has {d} rows)",
+                .{result.total_rows},
+            );
+        }
     } else {
         try err_out.print("rows {d} to {d} of {d}", .{
             result.first_row,
             result.first_row + result.rows.len - 1,
             result.total_rows,
         });
+        if (nb_rows_in_file) |nb_rows| {
+            try err_out.print(" (filtered from {d})", .{nb_rows});
+        }
     }
     try err_out.print(" · {d} columns", .{result.names.len});
     if (hidden > 0) try err_out.print(" ({d} hidden)", .{hidden});
@@ -96,6 +124,20 @@ pub fn page(
     });
     try printDuration(err_out, duration);
     try err_out.writeAll("\n");
+}
+
+/// The number of each row of a page in the file: with a filter, the rows
+/// of the page do not follow each other.
+fn rowNumbers(
+    filtered: ?tabl.core.FilteredTable,
+    first_row: u64,
+    nb_rows: usize,
+) grid.RowNumbers {
+    const table = filtered orelse return .{ .consecutive = first_row };
+    // Past the last row, the page is empty and `first_row` points nowhere.
+    if (nb_rows == 0) return .{ .listed = &.{} };
+    const first: usize = @intCast(first_row);
+    return .{ .listed = table.indexes[first..][0..nb_rows] };
 }
 
 /// Milliseconds below a second, seconds with three decimals above.
@@ -259,7 +301,13 @@ pub fn preview(
     );
     defer result.deinit();
 
-    _ = try printRows(init, out, result.names, result.rows, 0);
+    _ = try printRows(
+        init,
+        out,
+        result.names,
+        result.rows,
+        .{ .consecutive = 0 },
+    );
 }
 
 /// Draws a grid in a terminal. Elsewhere, as in a pipe or a file,
@@ -270,12 +318,12 @@ fn printRows(
     out: *std.Io.Writer,
     names: []const []const u8,
     rows: []const tabl.core.Row,
-    first_row: u64,
+    numbers: grid.RowNumbers,
 ) !usize {
     const stdout: std.Io.File = .stdout();
     if (try stdout.isTty(init.io)) {
         const width = terminalWidth(init.io, stdout) orelse 80;
-        return grid.print(out, init.gpa, names, rows, first_row, width);
+        return grid.print(out, init.gpa, names, rows, numbers, width);
     }
 
     try printNames(out, names);

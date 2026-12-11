@@ -2,8 +2,8 @@ const std = @import("std");
 const core = @import("../../../../core.zig");
 const ImportError = @import("errors.zig").ImportError;
 const ImportOptions = @import("import.zig").ImportOptions;
-const Slots = @import("utils.zig").Slots;
-const runAll = @import("utils.zig").runAll;
+const Slots = @import("../../parallel.zig").Slots;
+const runAll = @import("../../parallel.zig").runAll;
 
 /// One part of the inference, run on its own thread:
 /// it only touches its own fields.

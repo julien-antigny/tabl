@@ -1,7 +1,9 @@
+const std = @import("std");
 const Diagnostics = @import("../diagnostic.zig").Diagnostics;
 const Header = @import("header.zig").Header;
 const TableError = @import("errors.zig").TableError;
 const Value = @import("value.zig").Value;
+const Filter = @import("filter.zig").Filter;
 
 /// How a table compares with the source it was imported from.
 pub const Freshness = enum {
@@ -53,6 +55,12 @@ pub const Table = struct {
             ptr: *anyopaque,
             diagnostics: *Diagnostics,
         ) TableError!Freshness,
+        getIndexesWithFilter: *const fn (
+            ptr: *anyopaque,
+            filter: Filter,
+            allocator: std.mem.Allocator,
+            diagnostics: *Diagnostics,
+        ) TableError![]u32,
     };
 
     /// Makes the table ready to be read. This is where the slow work happens
@@ -102,5 +110,27 @@ pub const Table = struct {
     /// On error, at least one entry is pushed onto `diagnostics`.
     pub fn freshness(self: Table, diagnostics: *Diagnostics) TableError!Freshness {
         return self.vtable.freshness(self.ptr, diagnostics);
+    }
+
+    /// Returns the numbers of the rows that pass `filter`, in order: the
+    /// rows themselves are read with `value`. The list is allocated with
+    /// `allocator` and belongs to the caller.
+    ///
+    /// A table not prepared yet is prepared first, as by `header`.
+    /// Fails with `ColumnNotFound` when no column has the name of the filter,
+    /// and with `ColumnNotFilterable` when its type cannot be compared.
+    /// On error, at least one entry is pushed onto `diagnostics`.
+    pub fn getIndexesWithFilter(
+        self: Table,
+        filter: Filter,
+        allocator: std.mem.Allocator,
+        diagnostics: *Diagnostics,
+    ) TableError![]u32 {
+        return self.vtable.getIndexesWithFilter(
+            self.ptr,
+            filter,
+            allocator,
+            diagnostics,
+        );
     }
 };

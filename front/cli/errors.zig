@@ -3,4 +3,5 @@ pub const CliError = error{
     MissingArguments,
     InvalidNumber,
     UnknownOption,
+    InvalidFilter,
 };
