@@ -4,25 +4,51 @@ const tabl = @import("tabl");
 const Value = tabl.core.Value;
 const Row = tabl.core.Row;
 
+/// The number shown in front of each row.
+pub const RowNumbers = union(enum) {
+    /// The rows follow each other in the table, from this number.
+    consecutive: u64,
+    /// The number of each row in the table, in order: the rows of a
+    /// filtered table do not follow each other.
+    listed: []const u32,
+
+    fn at(self: RowNumbers, index: usize) u64 {
+        return switch (self) {
+            .consecutive => |first| first + index,
+            .listed => |numbers| numbers[index],
+        };
+    }
+
+    /// The number of the last of `count` rows: the widest, as the numbers
+    /// grow. Without rows, the first number of consecutive ones.
+    fn last(self: RowNumbers, count: usize) u64 {
+        if (count > 0) return self.at(count - 1);
+        return switch (self) {
+            .consecutive => |first| first,
+            .listed => 0,
+        };
+    }
+};
+
 /// A longer value is cut and ends with `…`: one long text would otherwise
 /// push every other column out of the screen.
 pub const max_width = 30;
 
-/// Draws the names and the rows, numbered from `first_row`,
-/// within `terminal_width` characters. Returns the number of hidden columns.
+/// Draws the names and the rows, numbered by `numbers`, within
+/// `terminal_width` characters. Returns the number of hidden columns.
 pub fn print(
     out: *std.Io.Writer,
     allocator: std.mem.Allocator,
     names: []const []const u8,
     rows: []const Row,
-    first_row: u64,
+    numbers: RowNumbers,
     terminal_width: usize,
 ) !usize {
     const layout = try Layout.new(
         allocator,
         names,
         rows,
-        first_row,
+        numbers,
         terminal_width,
     );
     defer allocator.free(layout.widths);
@@ -31,7 +57,7 @@ pub fn print(
     try layout.drawNames(out, names);
     try layout.drawLine(out, "├", "┼", "┤");
     for (rows, 0..) |row, index| {
-        try layout.drawRow(out, row, first_row + index);
+        try layout.drawRow(out, row, numbers.at(index));
     }
     try layout.drawLine(out, "└", "┴", "┘");
 
@@ -86,7 +112,7 @@ const Layout = struct {
         allocator: std.mem.Allocator,
         names: []const []const u8,
         rows: []const Row,
-        first_row: u64,
+        numbers: RowNumbers,
         terminal_width: usize,
     ) !Layout {
         const widths = try allocator.alloc(usize, names.len);
@@ -103,7 +129,7 @@ const Layout = struct {
             width.* = std.math.clamp(width.*, 1, max_width);
         }
 
-        const last_row = first_row + rows.len -| 1;
+        const last_row = numbers.last(rows.len);
         const number_width = @max(
             textWidth("#"),
             std.fmt.count("{d}", .{last_row}),
@@ -325,7 +351,7 @@ fn expectGrid(
         std.testing.allocator,
         names,
         rows,
-        first_row,
+        .{ .consecutive = first_row },
         terminal_width,
     );
 
@@ -424,4 +450,32 @@ test "textWidth stops counting after the maximum width" {
     try std.testing.expectEqual(3, textWidth("çà’"));
     const long: [100]u8 = @splat('x');
     try std.testing.expectEqual(max_width + 1, textWidth(&long));
+}
+
+test "print numbers the rows of a filtered table as in the table" {
+    var buffer: [512]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    const rows = [_]Row{
+        .{ .values = &.{.{ .text = "Paris" }} },
+        .{ .values = &.{.{ .text = "Lille" }} },
+    };
+
+    _ = try print(
+        &out,
+        std.testing.allocator,
+        &.{"city"},
+        &rows,
+        .{ .listed = &.{ 3, 120 } },
+        80,
+    );
+
+    try std.testing.expectEqualStrings(
+        \\┌─────┬───────┐
+        \\│   # │ city  │
+        \\├─────┼───────┤
+        \\│   3 │ Paris │
+        \\│ 120 │ Lille │
+        \\└─────┴───────┘
+        \\
+    , out.buffered());
 }

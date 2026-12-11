@@ -5,6 +5,8 @@ pub const TableError = error{
     OutOfMemory,
     Unwritable,
     Unsupported,
-    ColumnNotFoud,
+    ColumnNotFound,
+    /// A filter on a column whose type it cannot compare.
+    ColumnNotFilterable,
     RowNotValid,
 };
